@@ -35,6 +35,8 @@
   command logs in again instead of failing to sync until `rbw purge`.
 * The local database is written atomically, so other `rbw` processes never
   read a half-written file. `rbw tui` reloads it when it changes.
+* `rbw stop-agent` no longer waits forever when the exited agent is left
+  unreaped, as under a container init that never calls wait.
 * Copying to the clipboard reports an error when the agent has no clipboard,
   instead of claiming success.
 

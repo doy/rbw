@@ -202,8 +202,21 @@ fn connect() -> anyhow::Result<crate::sock::Sock> {
 }
 
 fn wait_for_exit(pid: rustix::process::Pid) {
+    // the agent holds a lock on its pid file until it exits. An exited agent
+    // that nobody reaps (an init that never calls wait, as in containers)
+    // still answers kill(0), but its lock is gone.
+    let pidfile = std::fs::File::open(rbw::dirs::pid_file()).ok();
     loop {
         if rustix::process::test_kill_process(pid).is_err() {
+            break;
+        }
+        if pidfile.as_ref().is_some_and(|pidfile| {
+            rustix::fs::flock(
+                pidfile,
+                rustix::fs::FlockOperation::NonBlockingLockExclusive,
+            )
+            .is_ok()
+        }) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
