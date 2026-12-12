@@ -142,6 +142,9 @@ pub enum Error {
         file: std::path::PathBuf,
     },
 
+    #[error("new device verification required")]
+    NewDeviceVerificationRequired,
+
     #[error("invalid padding")]
     Padding,
 
