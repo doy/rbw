@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [usability]
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch: {}
 permissions:
@@ -25,10 +25,11 @@ jobs:
           for shell in bash zsh fish; do
             "$d/rbw" gen-completions "$shell" > "$d/completion/$shell"
           done
-          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          echo "$base $(date -u +%Y%m%d) $(echo "$GITHUB_SHA" | cut -c1-7)" > "$d/VERSION"
+          sh .github/version.sh > "$d/VERSION"
           read -r base date sha < "$d/VERSION"
-          tar czf "rbw_${base}+git${date}.${sha}_linux_x86_64_static.tar.gz" -C "$d" rbw rbw-agent completion README.md LICENSE
+          version=$base
+          [ "$date" = release ] || version=$base+git$date.$sha
+          tar czf "rbw_${version}_linux_x86_64_static.tar.gz" -C "$d" rbw rbw-agent completion README.md LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: linux-static
@@ -76,8 +77,11 @@ jobs:
       - name: build
         run: |
           set -eu
-          base=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          version=$base+git$(date -u +%Y%m%d).$(echo "$GITHUB_SHA" | cut -c1-7)
+          read -r base date sha <<EOF
+          $(sh .github/version.sh)
+          EOF
+          version=$base
+          [ "$date" = release ] || version=$base+git$date.$sha
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           mkdir -p completion
@@ -114,6 +118,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: release notes from the changelog
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '
+            index($0, "## [" v "]") == 1 { f = 1; next }
+            /^## \[/ { f = 0 }
+            f' CHANGELOG.md > notes.md
+          test -s notes.md
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -122,4 +134,4 @@ jobs:
       - run: cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --prerelease
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md

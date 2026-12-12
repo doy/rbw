@@ -11,63 +11,67 @@ similar to the way that `ssh-agent` or `gpg-agent` work. This allows the client
 to be used in a much simpler way, with the background agent taking care of
 maintaining the necessary state.
 
-## Maintenance
+This is a fork of [doy/rbw](https://github.com/doy/rbw), maintained on its
+own. On top of upstream `rbw` it adds:
 
-I consider `rbw` to be essentially feature-complete for me at this point. While
-I still use it on a daily basis, and will continue to fix regressions as they
-occur, I am unlikely to spend time implementing new features on my own. If you
-would like to see new functionality in `rbw`, I am more than happy to review
-and merge pull requests implementing those features.
+* `rbw tui`, a full terminal UI for browsing and editing the vault;
+* `rbw mcp`, a server that lets AI agents organize the vault without seeing
+  secrets;
+* `rbw bw`, the official `bw` command syntax for existing scripts;
+* `lock_timeout = 0`, to never lock, with the key kept in the system keyring
+  so a restarted agent unlocks without a password;
+* live sync that reconnects on its own, clipboard clearing, and fixes for
+  vaultwarden.
+
+Bugs and requests go to the [issue
+tracker](https://github.com/D3anDark/rbw/issues).
 
 ## Installation
 
-### Arch Linux
+Packages and archives for each release are on the [releases
+page](https://github.com/D3anDark/rbw/releases). Each one needs
+[`pinentry`](https://www.gnupg.org/related_software/pinentry/index.en.html)
+for password prompts, and `secret-tool` (libsecret) to keep the key in the
+system keyring with `lock_timeout = 0`.
 
-`rbw` is available in the [extra
-repository](https://archlinux.org/packages/extra/x86_64/rbw/).
-Alternatively, you can install
-[`rbw-git`](https://aur.archlinux.org/packages/rbw-git/) from the AUR, which
-will always build from the latest master commit.
+The packages are named `rbw` and replace the `rbw` package of your
+distribution, which builds the upstream version.
 
 ### Debian/Ubuntu
 
-`rbw` is officially packaged for Debian as
-[`rust-rbw`](https://tracker.debian.org/pkg/rust-rbw) and is available in
-testing (forky). You can install it using `sudo apt install rbw`.
+    sudo apt install ./rbw_<version>_amd64.deb
 
-Alternatively, you can download a Debian package from
-[https://git.tozt.net/rbw/releases/deb/
-](https://git.tozt.net/rbw/releases/deb/). The packages are signed by
-[`minisign`](https://github.com/jedisct1/minisign), and can be verified using
-the public key `RWTM0AZ5RpROOfAIWx1HvYQ6pw1+FKwN6526UFTKNImP/Hz3ynCFst3r`.
+### Fedora
 
-### Fedora/EPEL
+    sudo dnf install ./rbw-<version>.x86_64.rpm
 
-`rbw` is available in [Fedora and EPEL 9](https://bodhi.fedoraproject.org/updates/?packages=rust-rbw)
-(for RHEL and compatible distributions).
+### Arch Linux
 
-You can install it using `sudo dnf install rbw`.
+    sudo pacman -U rbw-<version>-x86_64.pkg.tar.zst
 
-### Homebrew
+### Other Linux (x86_64)
 
-`rbw` is available in the [Homebrew repository](https://formulae.brew.sh/formula/rbw). You can install it via `brew install rbw`.
+`rbw_<version>_linux_x86_64_static.tar.gz` holds static binaries that run on
+any distribution: put `rbw` and `rbw-agent` in a directory on your `PATH`.
+Shell completions are in `completion/`.
 
-### Nix
+### macOS
 
-`rbw` is available in the
-[NixOS repository](https://search.nixos.org/packages?show=rbw). You can try
-it out via `nix-shell -p rbw`.
+Download `rbw_<version>_aarch64-apple-darwin.tar.gz` (Apple Silicon) or
+`rbw_<version>_x86_64-apple-darwin.tar.gz` (Intel), put `rbw` and
+`rbw-agent` on your `PATH` and install pinentry (`brew install
+pinentry-mac`, then `rbw config set pinentry pinentry-mac`). The binaries
+are not signed, so remove the quarantine flag first:
+`xattr -d com.apple.quarantine rbw rbw-agent`. The system keyring is not
+supported on macOS.
 
-### Alpine
+### Windows
 
-`rbw` is available in the [community repository](https://pkgs.alpinelinux.org/packages?name=rbw). You can install it with `apk add rbw`.
+`rbw` runs on Windows inside WSL, with the Linux build.
 
-### Other
+### From source
 
-With a working Rust installation, `rbw` can be installed via `cargo install
---locked rbw`. This requires that the
-[`pinentry`](https://www.gnupg.org/related_software/pinentry/index.en.html)
-program is installed (to display password prompts).
+    cargo install --locked --git https://github.com/D3anDark/rbw rbw
 
 ## Configuration
 
@@ -192,6 +196,30 @@ To add it to an MCP client, run `rbw mcp` as a stdio server, for example:
 or, in a JSON configuration:
 
     { "mcpServers": { "rbw": { "command": "rbw", "args": ["mcp"] } } }
+
+### The `bw` command syntax
+
+`rbw bw` takes the official Bitwarden CLI's commands, so scripts written for
+`bw` work without a session key:
+
+    rbw bw get password github
+    rbw bw list items --search mail | jq -r '.[].name'
+    rbw bw status
+
+Called through a link named `bw`, `rbw` does the same, so `bw` itself can
+point at it:
+
+    ln -s "$(command -v rbw)" ~/.local/bin/bw    # or: alias bw='rbw bw'
+
+Supported: `login`, `logout`, `lock`, `unlock`, `sync`, `status`, `list
+items|folders`, `get password|username|totp|notes|uri|item|folder`,
+`generate`, `delete item`, `config server`, with `--raw`, `--pretty` and
+`--quiet`. Searching, error messages, exit codes and the item JSON follow
+`bw`, except that items have no `favorite`, `collectionIds`,
+`attachments`, `creationDate` or `revisionDate`, which rbw does not keep,
+and searching does not ignore accents (`zolw` does not find `żółw`).
+`unlock` asks through pinentry, and `BW_SESSION` is ignored. `create`,
+`edit`, `export` and `send` are not supported: use `rbw add` and `rbw edit`.
 
 ### SSH Agent
 

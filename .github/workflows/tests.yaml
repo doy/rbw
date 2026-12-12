@@ -1,7 +1,7 @@
 name: tests
 on:
   push:
-    branches: [main, usability]
+    branches: [main]
   pull_request: {}
 env:
   RUST_BACKTRACE: 1

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Packages the static Linux build: package.sh deb|rpm|arch <dir> <out>
 # <dir> holds rbw, rbw-agent, completion/{bash,zsh,fish}, README.md, LICENSE
-# and VERSION ("<base> <yyyymmdd> <short sha>"). Installs the package it
+# and VERSION ("<base> <yyyymmdd> <short sha>", or "<base> release -" for a
+# release, from version.sh). Installs the package it
 # built and checks that it works.
 set -eu
 kind=$1 src=$(cd "$2" && pwd) out=$(mkdir -p "$3" && cd "$3" && pwd)
@@ -11,6 +12,7 @@ desc='Unofficial Bitwarden CLI (fork with TUI, MCP server and keyring unlock)'
 case $kind in
 deb)
     v=$base+git$date.$sha-1
+    [ "$date" = release ] && v=$base-1
     r=$(mktemp -d)
     install -Dm755 "$src/rbw" "$r/usr/bin/rbw"
     install -Dm755 "$src/rbw-agent" "$r/usr/bin/rbw-agent"
@@ -42,6 +44,8 @@ EOF
     zsh=/usr/share/zsh/vendor-completions
     ;;
 rpm)
+    rpmver=$base^${date}git$sha
+    [ "$date" = release ] && rpmver=$base
     dnf -q -y install rpm-build >/dev/null
     top=$(mktemp -d)
     mkdir -p "$top/SPECS"
@@ -49,7 +53,7 @@ rpm)
 %global debug_package %{nil}
 %global __strip /bin/true
 Name: rbw
-Version: $base^${date}git$sha
+Version: $rpmver
 Release: 1
 Summary: $desc
 License: MIT
@@ -83,13 +87,15 @@ EOF
     zsh=/usr/share/zsh/site-functions
     ;;
 arch)
+    archver=$base.r$date.g$sha
+    [ "$date" = release ] && archver=$base
     pacman -Sy --noconfirm --needed -q fakeroot binutils >/dev/null
     id builder >/dev/null 2>&1 || useradd -m builder
     b=$(mktemp -d)
     cp -r "$src" "$b/files"
     cat > "$b/PKGBUILD" <<EOF
 pkgname=rbw
-pkgver=$base.r$date.g$sha
+pkgver=$archver
 pkgrel=1
 pkgdesc='$desc'
 arch=(x86_64)

@@ -1,8 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [1.16.0] - 2026-12-12
+
+First release of the D3anDark/rbw fork.
 
 ### Added
+
+* `rbw bw`, and `rbw` called as `bw`, which take the official Bitwarden
+  CLI's command syntax and output format, so `bw` scripts keep working.
 
 * `rbw tui`, an interactive terminal UI: search, folders, copying, TOTP
   codes, password history, a password generator, and creating, editing and
