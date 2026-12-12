@@ -1,6 +1,12 @@
 use anyhow::Context as _;
 use futures_util::StreamExt as _;
 
+// how often to check that live sync is still connected
+const WATCH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(30);
+const MAX_BACKOFF: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+
 pub struct Agent {
     timer_r: tokio::sync::mpsc::UnboundedReceiver<()>,
     sync_timer_r: tokio::sync::mpsc::UnboundedReceiver<()>,
@@ -27,7 +33,9 @@ impl Agent {
         pub enum Event {
             Request(std::io::Result<tokio::net::UnixStream>),
             Timeout(()),
+            Logout,
             Sync(()),
+            Watch,
         }
 
         let notifications = self
@@ -42,7 +50,7 @@ impl Agent {
                 notifications,
             )
             .map(|message| match message {
-                crate::notifications::Message::Logout => Event::Timeout(()),
+                crate::notifications::Message::Logout => Event::Logout,
                 crate::notifications::Message::Sync => Event::Sync(()),
             })
             .boxed();
@@ -62,7 +70,15 @@ impl Agent {
             .map(Event::Sync)
             .boxed(),
             notifications,
+            tokio_stream::wrappers::IntervalStream::new(
+                tokio::time::interval(WATCH_INTERVAL),
+            )
+            .map(|_| Event::Watch)
+            .boxed(),
         ]);
+        // how long to wait before the next attempt to restore live sync
+        let mut backoff = WATCH_INTERVAL;
+        let mut next_attempt = tokio::time::Instant::now();
         while let Some(event) = stream.next().await {
             match event {
                 Event::Request(res) => {
@@ -86,18 +102,31 @@ impl Agent {
                 Event::Timeout(()) => {
                     self.state.lock().await.clear();
                 }
+                Event::Logout => {
+                    // the server ended this session, for example after a
+                    // password change, so a remembered key is stale too
+                    self.state.lock().await.clear();
+                    crate::actions::forget_key().await;
+                }
                 Event::Sync(()) => {
-                    let state = self.state.clone();
-                    tokio::spawn(async move {
-                        // this could fail if we aren't logged in, but we
-                        // don't care about that
-                        if let Err(e) =
-                            crate::actions::sync(None, state.clone()).await
-                        {
-                            eprintln!("failed to sync: {e:#}");
-                        }
-                    });
+                    crate::actions::request_sync(self.state.clone());
                     self.state.lock().await.set_sync_timeout();
+                }
+                Event::Watch => {
+                    let state = self.state.lock().await;
+                    if state.needs_unlock() {
+                        continue;
+                    }
+                    if state.notifications_handler.is_connected() {
+                        backoff = WATCH_INTERVAL;
+                    } else if tokio::time::Instant::now() >= next_attempt {
+                        // a sync catches up on what was missed while
+                        // offline and connects the websocket again
+                        drop(state);
+                        crate::actions::request_sync(self.state.clone());
+                        next_attempt = tokio::time::Instant::now() + backoff;
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                    }
                 }
             }
         }

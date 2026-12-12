@@ -89,7 +89,12 @@ configuration options:
   or `https://notifications.bitwarden.com/` if no `base_url` is set.
 * `lock_timeout`: The number of seconds to keep the master keys in memory for
   before requiring the password to be entered again. Setting this value to `0`
-  disables automatic locking. Defaults to `3600` (one hour).
+  disables automatic locking, and the account key is then also kept in the
+  system keyring (Secret Service, through libsecret's `secret-tool`), so a
+  restarted agent unlocks without asking for the password again. Any process
+  that can read your keyring can then read your vault. `rbw lock`, `rbw purge`
+  and any other `lock_timeout` remove the key from the keyring. Defaults to
+  `3600` (one hour).
 * `sync_interval`: `rbw` will automatically sync the database from the server
   at an interval of this many seconds, while the agent is running. Setting
   this value to `0` disables this behavior. Defaults to `3600` (one hour).

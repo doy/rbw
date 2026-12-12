@@ -135,6 +135,9 @@ struct App {
     gen_len: usize,
     gen_ty: usize,
     clipboard_timeout: u64,
+    // the agent saves the database after a background sync
+    db_path: std::path::PathBuf,
+    db_mtime: Option<std::time::SystemTime>,
     quit: bool,
 }
 
@@ -159,8 +162,14 @@ pub fn run() -> anyhow::Result<()> {
         gen_len: 24,
         gen_ty: 0,
         clipboard_timeout: config.clipboard_timeout,
+        db_path: rbw::dirs::db_file(
+            &config.server_name(),
+            config.email.as_deref().unwrap_or_default(),
+        ),
+        db_mtime: None,
         quit: false,
     };
+    app.db_mtime = mtime(&app.db_path);
     app.reload()?;
 
     let mut terminal = init_terminal();
@@ -187,6 +196,10 @@ fn suspended<T>(terminal: &mut DefaultTerminal, f: impl FnOnce() -> T) -> T {
     let res = f();
     *terminal = init_terminal();
     res
+}
+
+fn mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 fn now_secs() -> u64 {
@@ -386,6 +399,7 @@ impl App {
         terminal: &mut DefaultTerminal,
         id: Option<&str>,
     ) -> anyhow::Result<()> {
+        self.db_mtime = mtime(&self.db_path);
         self.db = load_db()?;
         let reopen = id
             .map(str::to_string)
@@ -614,6 +628,16 @@ impl App {
                 last_check = Instant::now();
                 if crate::actions::unlocked().is_err() {
                     self.lock_screen();
+                } else if self.form.is_none()
+                    && self.popup.is_none()
+                    && mtime(&self.db_path) != self.db_mtime
+                {
+                    match self.after_change(terminal, None) {
+                        Ok(()) => {
+                            self.set_status("Vault updated");
+                        }
+                        Err(e) => self.set_error(format!("Error: {e:#}")),
+                    }
                 }
             }
         }

@@ -72,7 +72,7 @@ tempfile = "3.24.0"
 terminal_size = "0.4.3"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
-tokio-stream = { version = "0.1.17", features = ["net"] }
+tokio-stream = { version = "0.1.17", features = ["net", "time"] }
 tokio-tungstenite = { version = "0.28", features = [
     "rustls-tls-native-roots",
     "url",

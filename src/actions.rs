@@ -109,7 +109,19 @@ pub fn unlock<S: std::hash::BuildHasher>(
         }
         Err(e) => return Err(e),
     };
+    unlock_with_key(key, protected_private_key, protected_org_keys)
+}
 
+// unlocks with the account key itself, as remembered in the system keyring;
+// a wrong or outdated key fails with InvalidMac
+pub fn unlock_with_key<S: std::hash::BuildHasher>(
+    key: crate::locked::Keys,
+    protected_private_key: &str,
+    protected_org_keys: &std::collections::HashMap<String, String, S>,
+) -> Result<(
+    crate::locked::Keys,
+    std::collections::HashMap<String, crate::locked::Keys>,
+)> {
     let protected_private_key =
         crate::cipherstring::CipherString::new(protected_private_key)?;
     let private_key = {

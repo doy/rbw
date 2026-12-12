@@ -56,6 +56,16 @@ async fn tokio_main(
             clipboard_clear: None,
         }));
 
+    // lock_timeout = 0 and a key in the system keyring: start unlocked
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            if crate::actions::unlock_remembered(state.clone()).await {
+                crate::actions::request_sync(state);
+            }
+        }
+    });
+
     let agent =
         crate::agent::Agent::new(timer_r, sync_timer_r, state.clone());
 

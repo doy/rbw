@@ -1260,6 +1260,10 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
                 .parse()
                 .context("failed to parse value for lock_timeout")?;
             config.lock_timeout = timeout;
+            // only lock_timeout = 0 keeps the key in the system keyring
+            if timeout != 0 {
+                rbw::keyring::forget(&config);
+            }
         }
         "sync_interval" => {
             let interval = value
@@ -1300,6 +1304,7 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
         "client_cert_path" => config.client_cert_path = None,
         "lock_timeout" => {
             config.lock_timeout = rbw::config::default_lock_timeout();
+            rbw::keyring::forget(&config);
         }
         "clipboard_timeout" => {
             config.clipboard_timeout =
@@ -1351,8 +1356,13 @@ pub fn unlock() -> anyhow::Result<()> {
 
 pub fn unlocked() -> anyhow::Result<()> {
     // not ensure_agent, because we don't want `rbw unlocked` to start the
-    // agent if it's not running
-    let _ = check_agent_version();
+    // agent if it's not running, except with lock_timeout = 0, where the
+    // agent unlocks itself with the key in the system keyring
+    if rbw::config::Config::load().is_ok_and(|c| c.lock_timeout == 0) {
+        ensure_agent()?;
+    } else {
+        let _ = check_agent_version();
+    }
     crate::actions::unlocked()?;
 
     Ok(())
@@ -1892,6 +1902,7 @@ pub fn lock() -> anyhow::Result<()> {
 
 pub fn purge() -> anyhow::Result<()> {
     stop_agent()?;
+    rbw::keyring::forget(&rbw::config::Config::load()?);
 
     remove_db()?;
 
