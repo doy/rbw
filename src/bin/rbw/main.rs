@@ -60,6 +60,16 @@ enum Opt {
     Mcp,
 
     #[command(
+        about = "Run a command in the official Bitwarden CLI's syntax \
+                 (also what runs when rbw is called as bw)",
+        disable_help_flag = true
+    )]
+    Bw {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
+    #[command(
         about = "List all entries in the local Bitwarden database",
         visible_alias = "ls"
     )]
@@ -260,6 +270,7 @@ impl Opt {
             Self::Sync => "sync".to_string(),
             Self::Tui => "tui".to_string(),
             Self::Mcp => "mcp".to_string(),
+            Self::Bw { .. } => "bw".to_string(),
             Self::List { .. } => "list".to_string(),
             Self::Get { .. } => "get".to_string(),
             Self::Search { .. } => "search".to_string(),
@@ -318,6 +329,16 @@ impl Config {
 }
 
 fn main() {
+    // a link named bw speaks the official Bitwarden CLI's syntax
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::file_stem)
+        .is_some_and(|name| name == "bw")
+    {
+        commands::bw::main(&std::env::args().skip(1).collect::<Vec<_>>());
+    }
     let opt = Opt::parse();
 
     env_logger::Builder::from_env(
@@ -349,6 +370,7 @@ fn main() {
         Opt::Sync => commands::sync(),
         Opt::Tui => commands::tui::run(),
         Opt::Mcp => commands::mcp::run(),
+        Opt::Bw { args } => commands::bw::main(&args),
         Opt::List { fields, raw } => commands::list(&fields, raw),
         Opt::Get {
             find_args,

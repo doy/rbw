@@ -1,5 +1,6 @@
 use std::{fmt::Write as _, io::Write as _, os::unix::ffi::OsStrExt as _};
 
+pub mod bw;
 pub mod mcp;
 pub mod tui;
 
