@@ -283,6 +283,38 @@ fn list_folders_once(access_token: &str) -> Result<Vec<(String, String)>> {
     client.folders(access_token)
 }
 
+pub fn move_ciphers(
+    access_token: &str,
+    refresh_token: &str,
+    ids: &[String],
+    folder_id: Option<&str>,
+) -> Result<(Option<String>, ())> {
+    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
+        api_client()?.0.move_ciphers(access_token, ids, folder_id)
+    })
+}
+
+pub fn rename_folder(
+    access_token: &str,
+    refresh_token: &str,
+    id: &str,
+    name: &str,
+) -> Result<(Option<String>, ())> {
+    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
+        api_client()?.0.rename_folder(access_token, id, name)
+    })
+}
+
+pub fn delete_folder(
+    access_token: &str,
+    refresh_token: &str,
+    id: &str,
+) -> Result<(Option<String>, ())> {
+    with_exchange_refresh_token(access_token, refresh_token, |access_token| {
+        api_client()?.0.delete_folder(access_token, id)
+    })
+}
+
 pub fn create_folder(
     access_token: &str,
     refresh_token: &str,

@@ -165,6 +165,29 @@ run `rbw register` to register each device using `rbw` with the Bitwarden
 server. This will prompt you for your personal API key which you can find using
 the instructions [here](https://bitwarden.com/help/article/personal-api-key/).
 
+### AI agents (MCP)
+
+`rbw mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io)
+server on stdin and stdout, so an AI agent can help organize the vault. Its
+tools list entries (name, username, folder, URIs and type) and folders, move
+entries between folders (creating a folder when needed), rename and delete
+folders, copy a username, password or TOTP code to the clipboard, return a
+TOTP code, and sync.
+
+Responses never contain passwords, notes, custom field values or card data.
+Moving an entry changes only its folder, so nothing else about it is
+rewritten. Entries that ask for the master password are refused for `copy`
+and `get_totp`. The vault has to be unlocked first (`rbw unlock`); the server
+never asks for the master password. Each tool call is logged to stderr.
+
+To add it to an MCP client, run `rbw mcp` as a stdio server, for example:
+
+    claude mcp add rbw -- rbw mcp
+
+or, in a JSON configuration:
+
+    { "mcpServers": { "rbw": { "command": "rbw", "args": ["mcp"] } } }
+
 ### SSH Agent
 
 `rbw-agent` includes a built-in SSH agent for signing SSH authentication

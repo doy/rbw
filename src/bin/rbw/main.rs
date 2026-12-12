@@ -55,6 +55,11 @@ enum Opt {
     Tui,
 
     #[command(
+        about = "Run a Model Context Protocol server for AI agents on stdio"
+    )]
+    Mcp,
+
+    #[command(
         about = "List all entries in the local Bitwarden database",
         visible_alias = "ls"
     )]
@@ -254,6 +259,7 @@ impl Opt {
             Self::Unlocked => "unlocked".to_string(),
             Self::Sync => "sync".to_string(),
             Self::Tui => "tui".to_string(),
+            Self::Mcp => "mcp".to_string(),
             Self::List { .. } => "list".to_string(),
             Self::Get { .. } => "get".to_string(),
             Self::Search { .. } => "search".to_string(),
@@ -342,6 +348,7 @@ fn main() {
         Opt::Unlocked => commands::unlocked(),
         Opt::Sync => commands::sync(),
         Opt::Tui => commands::tui::run(),
+        Opt::Mcp => commands::mcp::run(),
         Opt::List { fields, raw } => commands::list(&fields, raw),
         Opt::Get {
             find_args,

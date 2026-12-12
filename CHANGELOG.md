@@ -7,6 +7,10 @@
 * `rbw tui`, an interactive terminal UI: search, folders, copying, TOTP
   codes, password history, a password generator, and creating, editing and
   trashing entries of every type.
+* `rbw mcp`, a Model Context Protocol server that lets AI agents list
+  entries and folders, move entries between folders, rename and delete
+  folders, copy to the clipboard and read TOTP codes, without ever
+  returning a password.
 * `lock_timeout` can be set to `0` to disable automatic locking.
 * `clipboard_timeout` (default `30` seconds, `0` disables) clears copied
   values from the clipboard.

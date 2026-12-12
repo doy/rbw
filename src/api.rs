@@ -967,6 +967,13 @@ struct FoldersPostReq {
     name: String,
 }
 
+#[derive(serde::Serialize, Debug)]
+struct CiphersMoveReq<'a> {
+    ids: &'a [String],
+    #[serde(rename = "folderId")]
+    folder_id: Option<&'a str>,
+}
+
 // Used for the Bitwarden-Client-Name header. Accepted values:
 // https://github.com/bitwarden/server/blob/main/src/Core/Enums/BitwardenClient.cs
 const BITWARDEN_CLIENT: &str = "cli";
@@ -1509,6 +1516,68 @@ impl Client {
             reqwest::StatusCode::OK => {
                 let folders_res: FoldersResData = res.json_with_path()?;
                 Ok(folders_res.id)
+            }
+            reqwest::StatusCode::UNAUTHORIZED => {
+                Err(Error::RequestUnauthorized)
+            }
+            _ => Err(Error::RequestFailed {
+                status: res.status().as_u16(),
+            }),
+        }
+    }
+
+    // changes only the folder, so fields rbw does not model are kept
+    pub fn move_ciphers(
+        &self,
+        access_token: &str,
+        ids: &[String],
+        folder_id: Option<&str>,
+    ) -> Result<()> {
+        let req = CiphersMoveReq { ids, folder_id };
+        Self::send_empty(
+            reqwest::blocking::Client::new()
+                .put(self.api_url("/ciphers/move"))
+                .json(&req),
+            access_token,
+        )
+    }
+
+    pub fn rename_folder(
+        &self,
+        access_token: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<()> {
+        let req = FoldersPostReq {
+            name: name.to_string(),
+        };
+        Self::send_empty(
+            reqwest::blocking::Client::new()
+                .put(self.api_url(&format!("/folders/{id}")))
+                .json(&req),
+            access_token,
+        )
+    }
+
+    pub fn delete_folder(&self, access_token: &str, id: &str) -> Result<()> {
+        Self::send_empty(
+            reqwest::blocking::Client::new()
+                .delete(self.api_url(&format!("/folders/{id}"))),
+            access_token,
+        )
+    }
+
+    fn send_empty(
+        req: reqwest::blocking::RequestBuilder,
+        access_token: &str,
+    ) -> Result<()> {
+        let res = req
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send()
+            .map_err(|source| Error::Reqwest { source })?;
+        match res.status() {
+            reqwest::StatusCode::OK | reqwest::StatusCode::NO_CONTENT => {
+                Ok(())
             }
             reqwest::StatusCode::UNAUTHORIZED => {
                 Err(Error::RequestUnauthorized)
