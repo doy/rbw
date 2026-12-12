@@ -1,5 +1,9 @@
 use std::{fmt::Write as _, io::Write as _, os::unix::ffi::OsStrExt as _};
 
+pub mod bw;
+pub mod mcp;
+pub mod tui;
+
 use anyhow::Context as _;
 
 // The default number of seconds the generated TOTP
@@ -1256,10 +1260,10 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
             let timeout = value
                 .parse()
                 .context("failed to parse value for lock_timeout")?;
-            if timeout == 0 {
-                log::error!("lock_timeout must be greater than 0");
-            } else {
-                config.lock_timeout = timeout;
+            config.lock_timeout = timeout;
+            // only lock_timeout = 0 keeps the key in the system keyring
+            if timeout != 0 {
+                rbw::keyring::forget(&config);
             }
         }
         "sync_interval" => {
@@ -1267,6 +1271,11 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
                 .parse()
                 .context("failed to parse value for sync_interval")?;
             config.sync_interval = interval;
+        }
+        "clipboard_timeout" => {
+            config.clipboard_timeout = value
+                .parse()
+                .context("failed to parse value for clipboard_timeout")?;
         }
         "pinentry" => config.pinentry = value.to_string(),
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
@@ -1296,6 +1305,14 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
         "client_cert_path" => config.client_cert_path = None,
         "lock_timeout" => {
             config.lock_timeout = rbw::config::default_lock_timeout();
+            rbw::keyring::forget(&config);
+        }
+        "sync_interval" => {
+            config.sync_interval = rbw::config::default_sync_interval();
+        }
+        "clipboard_timeout" => {
+            config.clipboard_timeout =
+                rbw::config::default_clipboard_timeout();
         }
         "pinentry" => config.pinentry = rbw::config::default_pinentry(),
         _ => return Err(anyhow::anyhow!("invalid config key: {key}")),
@@ -1343,8 +1360,13 @@ pub fn unlock() -> anyhow::Result<()> {
 
 pub fn unlocked() -> anyhow::Result<()> {
     // not ensure_agent, because we don't want `rbw unlocked` to start the
-    // agent if it's not running
-    let _ = check_agent_version();
+    // agent if it's not running, except with lock_timeout = 0, where the
+    // agent unlocks itself with the key in the system keyring
+    if rbw::config::Config::load().is_ok_and(|c| c.lock_timeout == 0) {
+        ensure_agent()?;
+    } else {
+        let _ = check_agent_version();
+    }
     crate::actions::unlocked()?;
 
     Ok(())
@@ -1507,8 +1529,7 @@ pub fn search(
         .filter(|entry| {
             entry
                 .as_ref()
-                .map(|entry| entry.search_match(term, folder))
-                .unwrap_or(true)
+                .map_or(true, |entry| entry.search_match(term, folder))
         })
         .map(|entry| entry.map(std::convert::Into::into))
         .collect::<Result<_, anyhow::Error>>()?;
@@ -1564,10 +1585,6 @@ pub fn add(
     unlock()?;
 
     let mut db = load_db()?;
-    // unwrap is safe here because the call to unlock above is guaranteed to
-    // populate these or error
-    let mut access_token = db.access_token.as_ref().unwrap().clone();
-    let refresh_token = db.refresh_token.as_ref().unwrap();
 
     let name = crate::actions::encrypt(name, None)?;
 
@@ -1594,47 +1611,15 @@ pub fn add(
         })
         .collect::<anyhow::Result<_>>()?;
 
-    let mut folder_id = None;
-    if let Some(folder_name) = folder {
-        let (new_access_token, folders) =
-            rbw::actions::list_folders(&access_token, refresh_token)?;
-        if let Some(new_access_token) = new_access_token {
-            access_token.clone_from(&new_access_token);
-            db.access_token = Some(new_access_token);
-            save_db(&db)?;
-        }
-
-        let folders: Vec<(String, String)> = folders
-            .iter()
-            .cloned()
-            .map(|(id, name)| {
-                Ok((id, crate::actions::decrypt(&name, None, None)?))
-            })
-            .collect::<anyhow::Result<_>>()?;
-
-        for (id, name) in folders {
-            if name == folder_name {
-                folder_id = Some(id);
-            }
-        }
-        if folder_id.is_none() {
-            let (new_access_token, id) = rbw::actions::create_folder(
-                &access_token,
-                refresh_token,
-                &crate::actions::encrypt(folder_name, None)?,
-            )?;
-            if let Some(new_access_token) = new_access_token {
-                access_token.clone_from(&new_access_token);
-                db.access_token = Some(new_access_token);
-                save_db(&db)?;
-            }
-            folder_id = Some(id);
-        }
-    }
+    let folder_id = folder
+        .map(|folder_name| resolve_folder(&mut db, folder_name))
+        .transpose()?;
+    let access_token = db.access_token.clone().unwrap();
+    let refresh_token = db.refresh_token.clone().unwrap();
 
     if let (Some(access_token), ()) = rbw::actions::add(
         &access_token,
-        refresh_token,
+        &refresh_token,
         &name,
         &rbw::db::EntryData::Login {
             username,
@@ -1642,6 +1627,7 @@ pub fn add(
             uris,
             totp: None,
         },
+        &[],
         notes.as_deref(),
         folder_id.as_deref(),
     )? {
@@ -1669,10 +1655,6 @@ pub fn generate(
         unlock()?;
 
         let mut db = load_db()?;
-        // unwrap is safe here because the call to unlock above is guaranteed
-        // to populate these or error
-        let mut access_token = db.access_token.as_ref().unwrap().clone();
-        let refresh_token = db.refresh_token.as_ref().unwrap();
 
         let name = crate::actions::encrypt(name, None)?;
         let username = username
@@ -1689,47 +1671,17 @@ pub fn generate(
             })
             .collect::<anyhow::Result<_>>()?;
 
-        let mut folder_id = None;
-        if let Some(folder_name) = folder {
-            let (new_access_token, folders) =
-                rbw::actions::list_folders(&access_token, refresh_token)?;
-            if let Some(new_access_token) = new_access_token {
-                access_token.clone_from(&new_access_token);
-                db.access_token = Some(new_access_token);
-                save_db(&db)?;
-            }
-
-            let folders: Vec<(String, String)> = folders
-                .iter()
-                .cloned()
-                .map(|(id, name)| {
-                    Ok((id, crate::actions::decrypt(&name, None, None)?))
-                })
-                .collect::<anyhow::Result<_>>()?;
-
-            for (id, name) in folders {
-                if name == folder_name {
-                    folder_id = Some(id);
-                }
-            }
-            if folder_id.is_none() {
-                let (new_access_token, id) = rbw::actions::create_folder(
-                    &access_token,
-                    refresh_token,
-                    &crate::actions::encrypt(folder_name, None)?,
-                )?;
-                if let Some(new_access_token) = new_access_token {
-                    access_token.clone_from(&new_access_token);
-                    db.access_token = Some(new_access_token);
-                    save_db(&db)?;
-                }
-                folder_id = Some(id);
-            }
-        }
+        let folder_id = folder
+            .map(|folder_name| resolve_folder(&mut db, folder_name))
+            .transpose()?;
+        // unwrap is safe here because the call to unlock above is guaranteed
+        // to populate these or error
+        let access_token = db.access_token.clone().unwrap();
+        let refresh_token = db.refresh_token.clone().unwrap();
 
         if let (Some(access_token), ()) = rbw::actions::add(
             &access_token,
-            refresh_token,
+            &refresh_token,
             &name,
             &rbw::db::EntryData::Login {
                 username,
@@ -1737,6 +1689,7 @@ pub fn generate(
                 uris,
                 totp: None,
             },
+            &[],
             None,
             folder_id.as_deref(),
         )? {
@@ -1785,15 +1738,20 @@ pub fn edit(
             let (password, notes) = parse_editor(&contents);
             let password = password
                 .map(|password| {
-                    crate::actions::encrypt(
+                    crate::actions::encrypt_with_key(
                         &password,
+                        entry.key.as_deref(),
                         entry.org_id.as_deref(),
                     )
                 })
                 .transpose()?;
             let notes = notes
                 .map(|notes| {
-                    crate::actions::encrypt(&notes, entry.org_id.as_deref())
+                    crate::actions::encrypt_with_key(
+                        &notes,
+                        entry.key.as_deref(),
+                        entry.org_id.as_deref(),
+                    )
                 })
                 .transpose()?;
             let mut history = entry.history.clone();
@@ -1842,7 +1800,11 @@ pub fn edit(
 
             let notes = notes
                 .map(|notes| {
-                    crate::actions::encrypt(&notes, entry.org_id.as_deref())
+                    crate::actions::encrypt_with_key(
+                        &notes,
+                        entry.key.as_deref(),
+                        entry.org_id.as_deref(),
+                    )
                 })
                 .transpose()?;
 
@@ -1860,6 +1822,7 @@ pub fn edit(
         refresh_token,
         &entry.id,
         entry.org_id.as_deref(),
+        entry.key.as_deref(),
         &entry.name,
         &data,
         &fields,
@@ -1897,7 +1860,7 @@ pub fn remove(
         .with_context(|| format!("couldn't find entry for '{desc}'"))?;
 
     if let (Some(access_token), ()) =
-        rbw::actions::remove(access_token, refresh_token, &entry.id)?
+        rbw::actions::remove(access_token, refresh_token, &entry.id, false)?
     {
         db.access_token = Some(access_token);
         save_db(&db)?;
@@ -1942,6 +1905,7 @@ pub fn lock() -> anyhow::Result<()> {
 
 pub fn purge() -> anyhow::Result<()> {
     stop_agent()?;
+    rbw::keyring::forget(&rbw::config::Config::load()?);
 
     remove_db()?;
 
@@ -2645,6 +2609,42 @@ fn parse_editor(contents: &str) -> (Option<String>, Option<String>) {
     let notes = if notes.is_empty() { None } else { Some(notes) };
 
     (password, notes)
+}
+
+// returns the id of the folder with this name, creating it if needed
+fn resolve_folder(
+    db: &mut rbw::db::Db,
+    folder_name: &str,
+) -> anyhow::Result<String> {
+    // unwrap is safe here because callers unlock first, which is guaranteed
+    // to populate these or error
+    let mut access_token = db.access_token.clone().unwrap();
+    let refresh_token = db.refresh_token.clone().unwrap();
+
+    let (new_access_token, folders) =
+        rbw::actions::list_folders(&access_token, &refresh_token)?;
+    if let Some(new_access_token) = new_access_token {
+        access_token.clone_from(&new_access_token);
+        db.access_token = Some(new_access_token);
+        save_db(db)?;
+    }
+
+    for (id, name) in folders {
+        if crate::actions::decrypt(&name, None, None)? == folder_name {
+            return Ok(id);
+        }
+    }
+
+    let (new_access_token, id) = rbw::actions::create_folder(
+        &access_token,
+        &refresh_token,
+        &crate::actions::encrypt(folder_name, None)?,
+    )?;
+    if let Some(new_access_token) = new_access_token {
+        db.access_token = Some(new_access_token);
+        save_db(db)?;
+    }
+    Ok(id)
 }
 
 fn load_db() -> anyhow::Result<rbw::db::Db> {

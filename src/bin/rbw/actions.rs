@@ -109,23 +109,46 @@ pub fn encrypt(
     plaintext: &str,
     org_id: Option<&str>,
 ) -> anyhow::Result<String> {
+    encrypt_with_key(plaintext, None, org_id)
+}
+
+// entry_key is the individual item key of an entry, if it has one
+pub fn encrypt_with_key(
+    plaintext: &str,
+    entry_key: Option<&str>,
+    org_id: Option<&str>,
+) -> anyhow::Result<String> {
     let mut sock = connect()?;
     sock.send(&rbw::protocol::Request::new(
         get_environment(),
         rbw::protocol::Action::Encrypt {
             plaintext: plaintext.to_string(),
+            entry_key: entry_key.map(std::string::ToString::to_string),
             org_id: org_id.map(std::string::ToString::to_string),
         },
     ))?;
 
     let res = sock.recv()?;
-    match res {
-        rbw::protocol::Response::Encrypt { cipherstring } => Ok(cipherstring),
+    let cipherstring = match res {
+        rbw::protocol::Response::Encrypt { cipherstring } => cipherstring,
         rbw::protocol::Response::Error { error } => {
-            Err(anyhow::anyhow!("failed to encrypt: {error}"))
+            return Err(anyhow::anyhow!("failed to encrypt: {error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => return Err(anyhow::anyhow!("unexpected message: {res:?}")),
+    };
+    // an agent from upstream rbw with the same version number ignores
+    // entry_key and encrypts with the account key, which would corrupt the
+    // entry; make sure the item key can read the result back
+    if entry_key.is_some()
+        && decrypt(&cipherstring, entry_key, org_id).ok().as_deref()
+            != Some(plaintext)
+    {
+        return Err(anyhow::anyhow!(
+            "the running rbw-agent does not support individual item keys; \
+             run `rbw stop-agent` and try again"
+        ));
     }
+    Ok(cipherstring)
 }
 
 pub fn clipboard_store(text: &str) -> anyhow::Result<()> {
@@ -179,8 +202,21 @@ fn connect() -> anyhow::Result<crate::sock::Sock> {
 }
 
 fn wait_for_exit(pid: rustix::process::Pid) {
+    // the agent holds a lock on its pid file until it exits. An exited agent
+    // that nobody reaps (an init that never calls wait, as in containers)
+    // still answers kill(0), but its lock is gone.
+    let pidfile = std::fs::File::open(rbw::dirs::pid_file()).ok();
     loop {
         if rustix::process::test_kill_process(pid).is_err() {
+            break;
+        }
+        if pidfile.as_ref().is_some_and(|pidfile| {
+            rustix::fs::flock(
+                pidfile,
+                rustix::fs::FlockOperation::NonBlockingLockExclusive,
+            )
+            .is_ok()
+        }) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

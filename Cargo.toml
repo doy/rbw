@@ -1,12 +1,12 @@
 [package]
 name = "rbw"
-version = "1.15.0"
-authors = ["Jesse Luehrs <doy@tozt.net>"]
+version = "1.16.0"
+authors = ["Jesse Luehrs <doy@tozt.net>", "D3anDark <d3andark@proton.me>"]
 edition = "2021"
 rust-version = "1.82.0"
 
 description = "Unofficial Bitwarden CLI"
-repository = "https://github.com/doy/rbw"
+repository = "https://github.com/D3anDark/rbw"
 readme = "README.md"
 keywords = ["bitwarden"]
 categories = ["command-line-utilities", "cryptography"]
@@ -72,7 +72,7 @@ tempfile = "3.24.0"
 terminal_size = "0.4.3"
 textwrap = "0.16.2"
 thiserror = "2.0.17"
-tokio-stream = { version = "0.1.17", features = ["net"] }
+tokio-stream = { version = "0.1.17", features = ["net", "time"] }
 tokio-tungstenite = { version = "0.28", features = [
     "rustls-tls-native-roots",
     "url",
@@ -87,6 +87,7 @@ zeroize = "1.8.2"
 arboard = { version = "3.6.1", default-features = false, features = [
     "wayland-data-control",
 ], optional = true }
+ratatui = "0.30.2"
 
 [features]
 default = ["clipboard"]
@@ -113,39 +114,3 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 significant_drop_tightening = "allow"
 struct_field_names = "allow"
-
-[package.metadata.deb]
-depends = "pinentry"
-license-file = ["LICENSE"]
-assets = [
-    [
-        "target/release/rbw",
-        "usr/bin/",
-        "755",
-    ],
-    [
-        "target/release/rbw-agent",
-        "usr/bin/",
-        "755",
-    ],
-    [
-        "target/release/completion/bash",
-        "usr/share/bash-completion/completions/rbw",
-        "644",
-    ],
-    [
-        "target/release/completion/zsh",
-        "usr/share/zsh/vendor-completions/_rbw",
-        "644",
-    ],
-    [
-        "target/release/completion/fish",
-        "usr/share/fish/completions/rbw.fish",
-        "644",
-    ],
-    [
-        "README.md",
-        "usr/share/doc/rbw/README",
-        "644",
-    ],
-]

@@ -48,7 +48,23 @@ async fn tokio_main(
                     log::warn!("couldn't create clipboard context: {e}");
                 })
                 .ok(),
+            #[cfg(feature = "clipboard")]
+            clipboard_timeout: std::time::Duration::from_secs(
+                config.clipboard_timeout,
+            ),
+            #[cfg(feature = "clipboard")]
+            clipboard_clear: None,
         }));
+
+    // lock_timeout = 0 and a key in the system keyring: start unlocked
+    tokio::spawn({
+        let state = state.clone();
+        async move {
+            if crate::actions::unlock_remembered(state.clone()).await {
+                crate::actions::request_sync(state);
+            }
+        }
+    });
 
     let agent =
         crate::agent::Agent::new(timer_r, sync_timer_r, state.clone());

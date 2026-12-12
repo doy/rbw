@@ -1,5 +1,6 @@
 use anyhow::Context as _;
 use sha2::Digest as _;
+use zeroize::Zeroize as _;
 
 pub async fn register(
     sock: &mut crate::sock::Sock,
@@ -361,6 +362,7 @@ async fn login_success(
 
     match res {
         Ok((keys, org_keys)) => {
+            remember_or_forget_key(&keys);
             let mut state = state.lock().await;
             state.priv_key = Some(keys);
             state.org_keys = Some(org_keys);
@@ -375,7 +377,9 @@ async fn unlock_state(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     environment: &rbw::protocol::Environment,
 ) -> anyhow::Result<()> {
-    if state.lock().await.needs_unlock() {
+    if state.lock().await.needs_unlock()
+        && !unlock_remembered(state.clone()).await
+    {
         let db = load_db().await?;
 
         let Some(kdf) = db.kdf else {
@@ -438,6 +442,7 @@ async fn unlock_state(
                 &db.protected_org_keys,
             ) {
                 Ok((keys, org_keys)) => {
+                    remember_or_forget_key(&keys);
                     unlock_success(state, keys, org_keys).await?;
                     break;
                 }
@@ -486,6 +491,9 @@ pub async fn lock(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
     state.lock().await.clear();
+    // locking by hand means the password is needed again, even after the
+    // agent restarts
+    forget_key().await;
 
     respond_ack(sock).await?;
 
@@ -496,7 +504,9 @@ pub async fn check_lock(
     sock: &mut crate::sock::Sock,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
-    if state.lock().await.needs_unlock() {
+    if state.lock().await.needs_unlock()
+        && !unlock_remembered(state.clone()).await
+    {
         return Err(anyhow::anyhow!("agent is locked"));
     }
 
@@ -505,7 +515,50 @@ pub async fn check_lock(
     Ok(())
 }
 
+// a request that hangs on a dead connection, for example after a suspend,
+// would otherwise hold the sync lock forever
+const SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+// one sync at a time, so two downloads of the vault never race to save it
+static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// a background sync is already waiting for the lock and will pick up
+// whatever changed after it was requested
+static SYNC_PENDING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+// coalesces bursts of change notifications (moving 50 entries sends 50) into
+// at most one running and one queued sync
+pub fn request_sync(
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) {
+    if SYNC_PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let _guard = SYNC_LOCK.lock().await;
+        SYNC_PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        // this could fail if we aren't logged in, but we don't care about that
+        match tokio::time::timeout(SYNC_TIMEOUT, sync_locked(None, state))
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => eprintln!("failed to sync: {e:#}"),
+            Err(_) => eprintln!("sync timed out"),
+        }
+    });
+}
+
 pub async fn sync(
+    sock: Option<&mut crate::sock::Sock>,
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> anyhow::Result<()> {
+    let _guard = SYNC_LOCK.lock().await;
+    tokio::time::timeout(SYNC_TIMEOUT, sync_locked(sock, state))
+        .await
+        .map_err(|_| anyhow::anyhow!("sync timed out"))?
+}
+
+async fn sync_locked(
     sock: Option<&mut crate::sock::Sock>,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> anyhow::Result<()> {
@@ -692,6 +745,7 @@ pub async fn encrypt(
     sock: &mut crate::sock::Sock,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     plaintext: &str,
+    entry_key: Option<&str>,
     org_id: Option<&str>,
 ) -> anyhow::Result<()> {
     let state = state.lock().await;
@@ -700,8 +754,21 @@ pub async fn encrypt(
             "failed to find encryption keys in in-memory state"
         ));
     };
+    let entry_key = entry_key
+        .map(|entry_key| {
+            let key_cipherstring = rbw::cipherstring::CipherString::new(
+                entry_key,
+            )
+            .context("failed to parse individual item encryption key")?;
+            anyhow::Ok(rbw::locked::Keys::new(
+                key_cipherstring.decrypt_locked_symmetric(keys).context(
+                    "failed to decrypt individual item encryption key",
+                )?,
+            ))
+        })
+        .transpose()?;
     let cipherstring = rbw::cipherstring::CipherString::encrypt_symmetric(
-        keys,
+        entry_key.as_ref().unwrap_or(keys),
         plaintext.as_bytes(),
     )
     .context("failed to encrypt plaintext secret")?;
@@ -717,12 +784,42 @@ pub async fn clipboard_store(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     text: &str,
 ) -> anyhow::Result<()> {
-    let mut state = state.lock().await;
-    if let Some(clipboard) = &mut state.clipboard {
-        clipboard.set_text(text).map_err(|e| {
-            anyhow::anyhow!("couldn't store value to clipboard: {e}")
-        })?;
+    let mut guard = state.lock().await;
+    let Some(clipboard) = &mut guard.clipboard else {
+        return Err(anyhow::anyhow!(
+            "no clipboard available (the agent was started outside a \
+             graphical session)"
+        ));
+    };
+    clipboard.set_text(text).map_err(|e| {
+        anyhow::anyhow!("couldn't store value to clipboard: {e}")
+    })?;
+
+    if let Some(pending) = guard.clipboard_clear.take() {
+        pending.abort();
     }
+    let timeout = guard.clipboard_timeout;
+    if !timeout.is_zero() {
+        // keep only a hash, so the secret does not stay in memory
+        let copied: [u8; 32] = sha2::Sha256::digest(text).into();
+        let state = state.clone();
+        guard.clipboard_clear = Some(tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            let mut state = state.lock().await;
+            state.clipboard_clear = None;
+            if let Some(clipboard) = &mut state.clipboard {
+                // leave the clipboard alone if the user copied something else
+                let current = clipboard.get_text().unwrap_or_default();
+                let current: [u8; 32] = sha2::Sha256::digest(current).into();
+                if current == copied {
+                    if let Err(e) = clipboard.clear() {
+                        log::warn!("couldn't clear clipboard: {e}");
+                    }
+                }
+            }
+        }));
+    }
+    drop(guard);
 
     respond_ack(sock).await?;
 
@@ -778,12 +875,176 @@ async fn respond_encrypt(
     Ok(())
 }
 
+const KEYRING_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
+// runs secret-tool, which may wait for the user to open the wallet
+async fn secret_tool(
+    args: Vec<String>,
+    input: Option<&[u8]>,
+) -> anyhow::Result<(bool, Vec<u8>)> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut child = tokio::process::Command::new(rbw::keyring::SECRET_TOOL)
+        .args(args)
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .with_context(|| {
+            format!("failed to run {} (libsecret)", rbw::keyring::SECRET_TOOL)
+        })?;
+    if let Some(input) = input {
+        // unwrap is safe because stdin was piped above
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input).await?;
+    }
+    let output =
+        tokio::time::timeout(KEYRING_TIMEOUT, child.wait_with_output())
+            .await
+            .context("the system keyring did not answer")??;
+    Ok((output.status.success(), output.stdout))
+}
+
+pub async fn forget_key() {
+    let Ok(config) = rbw::config::Config::load_async().await else {
+        return;
+    };
+    let mut args = vec!["clear".to_string()];
+    args.extend(rbw::keyring::attributes(&config));
+    let _ = secret_tool(args, None).await;
+}
+
+// in the background: a wallet that asks the user first must not hold up the
+// unlock itself
+fn remember_or_forget_key(keys: &rbw::locked::Keys) {
+    let secret =
+        zeroize::Zeroizing::new(rbw::base64::encode(keys.as_bytes()));
+    tokio::spawn(async move {
+        let Ok(config) = rbw::config::Config::load_async().await else {
+            return;
+        };
+        if config.lock_timeout != 0 {
+            forget_key().await;
+            return;
+        }
+        let mut args = vec![
+            "store".to_string(),
+            format!("--label={}", rbw::keyring::label(&config)),
+        ];
+        args.extend(rbw::keyring::attributes(&config));
+        match secret_tool(args, Some(secret.as_bytes())).await {
+            Ok((true, _)) => {}
+            Ok((false, _)) => {
+                eprintln!("couldn't store the key in the system keyring");
+            }
+            Err(e) => {
+                eprintln!(
+                    "couldn't store the key in the system keyring: {e:#}"
+                );
+            }
+        }
+    });
+}
+
+// with lock_timeout = 0, unlocks with the key remembered in the system
+// keyring; false when there is none or it no longer works
+pub async fn unlock_remembered(
+    state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
+) -> bool {
+    // one lookup at a time: a second one while the wallet asks for its
+    // password can fail at once and fall back to pinentry. A caller that had
+    // to wait takes the result of the lookup it waited for.
+    static LOOKUP_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
+    let Ok(config) = rbw::config::Config::load_async().await else {
+        return false;
+    };
+    if config.lock_timeout != 0 {
+        return false;
+    }
+    let Ok(_guard) = LOOKUP_LOCK.try_lock() else {
+        drop(LOOKUP_LOCK.lock().await);
+        return !state.lock().await.needs_unlock();
+    };
+    let mut args = vec!["lookup".to_string()];
+    args.extend(rbw::keyring::attributes(&config));
+    let mut stored = match secret_tool(args, None).await {
+        Ok((true, stored)) if !stored.is_empty() => stored,
+        Ok(_) => return false,
+        Err(e) => {
+            eprintln!("couldn't read the key from the system keyring: {e:#}");
+            return false;
+        }
+    };
+    let decoded = rbw::base64::decode(stored.trim_ascii());
+    stored.zeroize();
+    let Ok(db) = load_db().await else {
+        return false;
+    };
+    let Some(protected_private_key) = db.protected_private_key else {
+        return false;
+    };
+    let mut bytes = match decoded {
+        Ok(bytes) if bytes.len() == 64 => bytes,
+        Ok(mut bytes) => {
+            bytes.zeroize();
+            forget_key().await;
+            return false;
+        }
+        Err(_) => {
+            forget_key().await;
+            return false;
+        }
+    };
+    let mut key = rbw::locked::Vec::new();
+    key.extend(bytes.iter().copied());
+    bytes.zeroize();
+    match rbw::actions::unlock_with_key(
+        rbw::locked::Keys::new(key),
+        &protected_private_key,
+        &db.protected_org_keys,
+    ) {
+        Ok((keys, org_keys)) => {
+            unlock_success(state, keys, org_keys).await.is_ok()
+        }
+        Err(e) => {
+            // the password changed or the key was rotated
+            eprintln!(
+                "the remembered key no longer works ({e}), forgetting it"
+            );
+            forget_key().await;
+            false
+        }
+    }
+}
+
 async fn config_email() -> anyhow::Result<String> {
     let config = rbw::config::Config::load_async().await?;
     config.email.map_or_else(
         || Err(anyhow::anyhow!("failed to find email address in config")),
         Ok,
     )
+}
+
+// the server ended this session (password change, deauthorized sessions):
+// its tokens and a remembered key are dead, so the next command logs in again
+pub async fn logged_out() {
+    forget_key().await;
+    let _guard = SYNC_LOCK.lock().await;
+    let Ok(mut db) = load_db().await else {
+        return;
+    };
+    db.access_token = None;
+    db.refresh_token = None;
+    if let Err(e) = save_db(&db).await {
+        eprintln!("couldn't drop the session tokens: {e:#}");
+    }
 }
 
 async fn load_db() -> anyhow::Result<rbw::db::Db> {
@@ -834,12 +1095,19 @@ pub async fn subscribe_to_notifications(
     let access_token =
         db.access_token.context("Error getting access token")?;
 
-    let websocket_url = format!(
-        "{}/hub?access_token={}",
-        config.notifications_url(),
-        access_token
-    )
-    .replace("https://", "wss://");
+    let notifications_url = config.notifications_url();
+    // a server on plain http, such as vaultwarden on a LAN, needs ws://
+    let notifications_url = notifications_url
+        .strip_prefix("https://")
+        .map(|rest| format!("wss://{rest}"))
+        .or_else(|| {
+            notifications_url
+                .strip_prefix("http://")
+                .map(|rest| format!("ws://{rest}"))
+        })
+        .unwrap_or(notifications_url);
+    let websocket_url =
+        format!("{notifications_url}/hub?access_token={access_token}");
 
     let mut state = state.lock().await;
     state

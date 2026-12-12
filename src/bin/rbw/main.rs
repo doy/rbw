@@ -51,6 +51,24 @@ enum Opt {
     #[command(about = "Update the local copy of the Bitwarden database")]
     Sync,
 
+    #[command(about = "Browse entries interactively in a terminal UI")]
+    Tui,
+
+    #[command(
+        about = "Run a Model Context Protocol server for AI agents on stdio"
+    )]
+    Mcp,
+
+    #[command(
+        about = "Run a command in the official Bitwarden CLI's syntax \
+                 (also what runs when rbw is called as bw)",
+        disable_help_flag = true
+    )]
+    Bw {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+
     #[command(
         about = "List all entries in the local Bitwarden database",
         visible_alias = "ls"
@@ -250,6 +268,9 @@ impl Opt {
             Self::Unlock => "unlock".to_string(),
             Self::Unlocked => "unlocked".to_string(),
             Self::Sync => "sync".to_string(),
+            Self::Tui => "tui".to_string(),
+            Self::Mcp => "mcp".to_string(),
+            Self::Bw { .. } => "bw".to_string(),
             Self::List { .. } => "list".to_string(),
             Self::Get { .. } => "get".to_string(),
             Self::Search { .. } => "search".to_string(),
@@ -278,20 +299,34 @@ enum CompletionShell {
     Fig,
 }
 
+const CONFIG_KEYS: [&str; 11] = [
+    "email",
+    "sso_id",
+    "base_url",
+    "identity_url",
+    "ui_url",
+    "notifications_url",
+    "client_cert_path",
+    "lock_timeout",
+    "sync_interval",
+    "clipboard_timeout",
+    "pinentry",
+];
+
 #[derive(Debug, clap::Parser)]
 enum Config {
     #[command(about = "Show the values of all configuration settings")]
     Show,
     #[command(about = "Set a configuration option")]
     Set {
-        #[arg(help = "Configuration key to set")]
+        #[arg(help = "Configuration key to set", value_parser = CONFIG_KEYS)]
         key: String,
         #[arg(help = "Value to set the configuration option to")]
         value: String,
     },
     #[command(about = "Reset a configuration option to its default")]
     Unset {
-        #[arg(help = "Configuration key to unset")]
+        #[arg(help = "Configuration key to unset", value_parser = CONFIG_KEYS)]
         key: String,
     },
 }
@@ -308,6 +343,16 @@ impl Config {
 }
 
 fn main() {
+    // a link named bw speaks the official Bitwarden CLI's syntax
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(std::path::Path::file_stem)
+        .is_some_and(|name| name == "bw")
+    {
+        commands::bw::main(&std::env::args().skip(1).collect::<Vec<_>>());
+    }
     let opt = Opt::parse();
 
     env_logger::Builder::from_env(
@@ -337,6 +382,9 @@ fn main() {
         Opt::Unlock => commands::unlock(),
         Opt::Unlocked => commands::unlocked(),
         Opt::Sync => commands::sync(),
+        Opt::Tui => commands::tui::run(),
+        Opt::Mcp => commands::mcp::run(),
+        Opt::Bw { args } => commands::bw::main(&args),
         Opt::List { fields, raw } => commands::list(&fields, raw),
         Opt::Get {
             find_args,

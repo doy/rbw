@@ -6,26 +6,27 @@ pub enum Message {
     Logout,
 }
 
+// the server echoes a SignalR ping (vaultwarden) or sends its own every 15
+// seconds (Bitwarden), so a silent socket is a dead one, for example after a
+// suspend or a network change, even when TCP has not noticed yet
+const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const DEAD_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
+// a SignalR ping message, [6], in the messagepack protocol with its length
+const PING: &[u8] = &[0x02, 0x91, 0x06];
+
+type Channels = std::sync::Arc<
+    tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
+>;
+
 pub struct Handler {
-    write: Option<
-        futures::stream::SplitSink<
-            tokio_tungstenite::WebSocketStream<
-                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-            >,
-            tokio_tungstenite::tungstenite::Message,
-        >,
-    >,
-    read_handle: Option<tokio::task::JoinHandle<()>>,
-    sending_channels: std::sync::Arc<
-        tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
-    >,
+    task: Option<tokio::task::JoinHandle<()>>,
+    sending_channels: Channels,
 }
 
 impl Handler {
     pub fn new() -> Self {
         Self {
-            write: None,
-            read_handle: None,
+            task: None,
             sending_channels: std::sync::Arc::new(tokio::sync::RwLock::new(
                 Vec::new(),
             )),
@@ -36,39 +37,24 @@ impl Handler {
         &mut self,
         url: String,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.is_connected() {
-            self.disconnect().await?;
-        }
-
-        let (write, read_handle) =
-            subscribe_to_notifications(url, self.sending_channels.clone())
-                .await?;
-
-        self.write = Some(write);
-        self.read_handle = Some(read_handle);
+        self.disconnect();
+        let url = url::Url::parse(url.as_str())?;
+        let (ws_stream, _response) =
+            tokio_tungstenite::connect_async(url.as_str()).await?;
+        self.task =
+            Some(tokio::spawn(run(ws_stream, self.sending_channels.clone())));
         Ok(())
     }
 
     pub fn is_connected(&self) -> bool {
-        self.write.is_some()
-            && self.read_handle.is_some()
-            && !self.read_handle.as_ref().unwrap().is_finished()
+        self.task.as_ref().is_some_and(|task| !task.is_finished())
     }
 
-    pub async fn disconnect(
-        &mut self,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.sending_channels.write().await.clear();
-        if let Some(mut write) = self.write.take() {
-            write
-                .send(tokio_tungstenite::tungstenite::Message::Close(None))
-                .await?;
-            write.close().await?;
-            self.read_handle.take().unwrap().await?;
+    // dropping the socket closes the connection
+    pub fn disconnect(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
         }
-        self.write = None;
-        self.read_handle = None;
-        Ok(())
     }
 
     pub async fn get_channel(
@@ -80,57 +66,57 @@ impl Handler {
     }
 }
 
-async fn subscribe_to_notifications(
-    url: String,
-    sending_channels: std::sync::Arc<
-        tokio::sync::RwLock<Vec<tokio::sync::mpsc::UnboundedSender<Message>>>,
+async fn run(
+    ws_stream: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
-) -> Result<
-    (
-        futures_util::stream::SplitSink<
-            tokio_tungstenite::WebSocketStream<
-                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-            >,
-            tokio_tungstenite::tungstenite::Message,
-        >,
-        tokio::task::JoinHandle<()>,
-    ),
-    Box<dyn std::error::Error>,
-> {
-    let url = url::Url::parse(url.as_str())?;
-    let (ws_stream, _response) =
-        tokio_tungstenite::connect_async(url).await?;
-    let (mut write, read) = ws_stream.split();
+    sending_channels: Channels,
+) {
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-    write
-        .send(tokio_tungstenite::tungstenite::Message::Text(
+    let (mut write, mut read) = ws_stream.split();
+    if let Err(e) = write
+        .send(WsMessage::Text(
             "{\"protocol\":\"messagepack\",\"version\":1}\x1e".into(),
         ))
         .await
-        .unwrap();
-
-    let read_future = async move {
-        let sending_channels = &sending_channels;
-        read.for_each(|message| async move {
-            match message {
-                Ok(message) => {
+    {
+        eprintln!("websocket error: {e}");
+        return;
+    }
+    let mut ping = tokio::time::interval(PING_INTERVAL);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_seen = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            message = read.next() => match message {
+                Some(Ok(message)) => {
+                    last_seen = tokio::time::Instant::now();
                     if let Some(message) = parse_message(message) {
-                        let sending_channels = sending_channels.read().await;
-                        let sending_channels = sending_channels.as_slice();
-                        for channel in sending_channels {
-                            channel.send(message).unwrap();
+                        for channel in sending_channels.read().await.iter() {
+                            // a closed receiver only means nobody listens
+                            let _ = channel.send(message);
                         }
                     }
                 }
-                Err(e) => {
-                    eprintln!("websocket error: {e:?}");
+                Some(Err(e)) => {
+                    eprintln!("websocket error: {e}");
+                    return;
+                }
+                None => return,
+            },
+            _ = ping.tick() => {
+                if last_seen.elapsed() > DEAD_AFTER {
+                    eprintln!("websocket silent for {}s, dropping it", DEAD_AFTER.as_secs());
+                    return;
+                }
+                if let Err(e) = write.send(WsMessage::Binary(PING.to_vec().into())).await {
+                    eprintln!("websocket error: {e}");
+                    return;
                 }
             }
-        })
-        .await;
-    };
-
-    Ok((write, tokio::spawn(read_future)))
+        }
+    }
 }
 
 fn parse_message(

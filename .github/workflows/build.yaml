@@ -1,0 +1,137 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: rust:alpine
+    steps:
+      - uses: actions/checkout@v4
+      - run: apk add --no-cache musl-dev gcc make perl
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: collect
+        run: |
+          set -eu
+          d=dist/linux
+          mkdir -p "$d/completion"
+          cp target/release/rbw target/release/rbw-agent README.md LICENSE "$d/"
+          strip "$d/rbw" "$d/rbw-agent"
+          for shell in bash zsh fish; do
+            "$d/rbw" gen-completions "$shell" > "$d/completion/$shell"
+          done
+          sh .github/version.sh > "$d/VERSION"
+          read -r base date sha < "$d/VERSION"
+          version=$base
+          [ "$date" = release ] || version=$base+git$date.$sha
+          tar czf "rbw_${version}_linux_x86_64_static.tar.gz" -C "$d" rbw rbw-agent completion README.md LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-static
+          path: dist/linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-static
+          path: rbw_*.tar.gz
+
+  package:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: deb
+            image: debian:stable
+          - kind: rpm
+            image: fedora:latest
+          - kind: arch
+            image: archlinux:latest
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-static
+          path: dist/linux
+      - run: chmod +x dist/linux/rbw dist/linux/rbw-agent
+      - run: sh .github/package.sh ${{ matrix.kind }} dist/linux out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.kind }}
+          path: out/*
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: cargo test --locked
+      - name: build
+        run: |
+          set -eu
+          read -r base date sha <<EOF
+          $(sh .github/version.sh)
+          EOF
+          version=$base
+          [ "$date" = release ] || version=$base+git$date.$sha
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p completion
+          for shell in bash zsh fish; do
+            target/aarch64-apple-darwin/release/rbw gen-completions "$shell" > "completion/$shell"
+          done
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            dir=target/$target/release
+            file "$dir/rbw" "$dir/rbw-agent"
+            cp README.md LICENSE "$dir/"
+            tar czf "rbw_${version}_${target}.tar.gz" -C "$dir" rbw rbw-agent README.md LICENSE -C "$GITHUB_WORKSPACE" completion
+          done
+      - name: smoke test
+        run: |
+          set -eu
+          HOME=$(mktemp -d)
+          export HOME
+          for bin in target/aarch64-apple-darwin/release target/x86_64-apple-darwin/release; do
+            # the Intel build runs under Rosetta, when the runner has it
+            case $bin in *x86_64*) arch -x86_64 /usr/bin/true 2>/dev/null || { echo "no Rosetta, $bin not run"; continue; } ;; esac
+            "$bin/rbw" --version
+            "$bin/rbw" config set email ci@example.com
+            "$bin/rbw" config show | grep -q ci@example.com
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: rbw_*.tar.gz
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: release notes from the changelog
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '
+            index($0, "## [" v "]") == 1 { f = 1; next }
+            /^## \[/ { f = 0 }
+            f' CHANGELOG.md > notes.md
+          test -s notes.md
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: out
+      - run: cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md

@@ -1,5 +1,53 @@
 # Changelog
 
+## [1.16.0] - 2026-12-12
+
+First release of the D3anDark/rbw fork.
+
+### Added
+
+* `rbw bw`, and `rbw` called as `bw`, which take the official Bitwarden
+  CLI's command syntax and output format, so `bw` scripts keep working.
+* Shell completions offer entry names for `code`, `edit`, `remove` and
+  `history` as well as `get`, and configuration keys for `rbw config set`
+  and `unset`.
+* `rbw tui`, an interactive terminal UI: search, folders, copying, TOTP
+  codes, password history, a password generator, and creating, editing and
+  trashing entries of every type.
+* `rbw mcp`, a Model Context Protocol server that lets AI agents list
+  entries and folders, move entries between folders, rename and delete
+  folders, copy to the clipboard and read TOTP codes, without ever
+  returning a password.
+* `lock_timeout` can be set to `0` to disable automatic locking. The account
+  key is then kept in the system keyring (Linux and BSD, needs `secret-tool`),
+  so restarting the agent or logging in again does not ask for the password.
+* `clipboard_timeout` (default `30` seconds, `0` disables) clears copied
+  values from the clipboard.
+
+### Fixed
+
+* `rbw add`, `rbw generate` and `rbw edit` failed with error 422 on
+  recent vaultwarden versions (seen on 1.37.5), which require `encryptedFor`.
+* `rbw edit` encrypted new values of entries that have an individual item key
+  with the account key and did not send the item key back. New values are now
+  encrypted with the item key, which is kept. Against an older running agent
+  that cannot do this, the edit stops with an error instead of corrupting
+  the entry.
+* Live sync over the notifications websocket now works with `http://`
+  servers, pings the server, reconnects after a dropped or silent
+  connection (with backoff), and merges bursts of changes into one sync.
+  A stuck sync gives up after two minutes instead of blocking the agent.
+* When the server ends the session (for example after the master password is
+  changed elsewhere), the agent locks and drops the session, so the next
+  command logs in again instead of failing to sync until `rbw purge`.
+* The local database is written atomically, so other `rbw` processes never
+  read a half-written file. `rbw tui` reloads it when it changes.
+* `rbw stop-agent` no longer waits forever when the exited agent is left
+  unreaped, as under a container init that never calls wait.
+* `rbw config unset sync_interval` failed with "invalid config key".
+* Copying to the clipboard reports an error when the agent has no clipboard,
+  instead of claiming success.
+
 ## [1.15.0] - 2025-12-31
 
 ## Added

@@ -65,7 +65,7 @@ function __fish_rbw_get_completion_fields
     end
 end
 
-complete -f -c rbw -n '__fish_seen_subcommand_from get edit' -a '(__fish_rbw_get_completion_name)'
+complete -f -c rbw -n '__fish_seen_subcommand_from get code totp edit remove rm history' -a '(__fish_rbw_get_completion_name)'
 
 # Complete options for `rbw get`
 complete -f -c rbw -n '__fish_seen_subcommand_from get' -s i -l ignorecase -d 'Ignore case'
@@ -76,3 +76,6 @@ complete -f -c rbw -n '__fish_seen_subcommand_from get' -l full -d 'Display the 
 complete -f -c rbw -n '__fish_seen_subcommand_from get' -l raw -d 'Display output as JSON'
 complete -f -c rbw -n '__fish_seen_subcommand_from get' -s c -l clipboard -d 'Copy result to clipboard'
 complete -f -c rbw -n '__fish_seen_subcommand_from get' -s h -l help -d 'Print help'
+
+# clap's fish completions leave out the possible values of positionals; keep in sync with CONFIG_KEYS in main.rs
+complete -f -c rbw -n '__fish_rbw_using_subcommand config; and __fish_seen_subcommand_from set unset; and __fish_is_nth_token 3' -a 'email sso_id base_url identity_url ui_url notifications_url client_cert_path lock_timeout sync_interval clipboard_timeout pinentry'

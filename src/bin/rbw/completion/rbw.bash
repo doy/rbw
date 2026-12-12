@@ -2,7 +2,9 @@ _rbw_wrapper() {
   local cur prev folder opts res name user
   COMPREPLY=()
 
-  if [[ "${COMP_WORDS[1]}" == "get" ]] && [[ $COMP_CWORD -gt 1 ]]; then
+  # commands that take an entry name; options other than get's come from _rbw
+  if [[ "${COMP_WORDS[1]}" =~ ^(get|code|totp|edit|remove|rm|history)$ ]] && [[ $COMP_CWORD -gt 1 ]] \
+    && { [[ "${COMP_WORDS[1]}" == get ]] || [[ "${COMP_WORDS[COMP_CWORD]}" != -* ]]; }; then
     for (( i=2; i < COMP_CWORD; i++ )); do
       case "${COMP_WORDS[i]}" in
         --folder|-f|--field)

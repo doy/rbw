@@ -16,6 +16,14 @@ ignore = [
     # this is only a warning about being unmaintained, the only known
     # undefined behavior is in a function we don't use
     "RUSTSEC-2025-0069",
+    # crypto-bigint 0.5 timing issues, reached only through the ECDSA keys
+    # of the ssh agent; elliptic-curve 0.13 pins it, even in ssh-agent-lib 0.6
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek 4.1.3 has the AVX-512 backend only on nightly, and
+    # releases are built on stable
+    "RUSTSEC-2026-0620",
+    # humantime is only unmaintained, no known issue
+    "RUSTSEC-2026-0542",
 ]
 
 [bans]
@@ -28,11 +36,14 @@ skip = [
     # https://github.com/darfink/region-rs/pull/25
     { name = "bitflags", version = "1.3.2" },
     { name = "bitflags", version = "2.4.1" },
-    # ssh-agent-lib is holding this back
-    { name = "thiserror", version = "1.0.69" },
-    { name = "thiserror", version = "2.0.17" },
-    { name = "thiserror-impl", version = "1.0.69" },
-    { name = "thiserror-impl", version = "2.0.17" },
+    # reqwest 0.12 is on base64 0.22, hyper-util moved to 0.23
+    { name = "base64", version = "0.22.1" },
+    # petgraph (arboard's wayland backend) and ratatui pick different
+    # hashbrown releases
+    { name = "hashbrown", version = "0.15.5" },
+    { name = "foldhash", version = "0.1.5" },
+    # ratatui's instability macro is on syn 3, the rest of the tree on syn 2
+    { name = "syn", version = "2.0.119" },
     # until the rand 0.8 -> 0.9 transition finished making its way through
     # the crate ecosystem
     { name = "rand", version = "0.8.5" },
