@@ -957,12 +957,21 @@ fn remember_or_forget_key(keys: &rbw::locked::Keys) {
 pub async fn unlock_remembered(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
 ) -> bool {
+    // one lookup at a time: a second one while the wallet asks for its
+    // password can fail at once and fall back to pinentry. A caller that had
+    // to wait takes the result of the lookup it waited for.
+    static LOOKUP_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
     let Ok(config) = rbw::config::Config::load_async().await else {
         return false;
     };
     if config.lock_timeout != 0 {
         return false;
     }
+    let Ok(_guard) = LOOKUP_LOCK.try_lock() else {
+        drop(LOOKUP_LOCK.lock().await);
+        return !state.lock().await.needs_unlock();
+    };
     let mut args = vec!["lookup".to_string()];
     args.extend(rbw::keyring::attributes(&config));
     let mut stored = match secret_tool(args, None).await {
