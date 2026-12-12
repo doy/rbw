@@ -8,7 +8,9 @@ First release of the D3anDark/rbw fork.
 
 * `rbw bw`, and `rbw` called as `bw`, which take the official Bitwarden
   CLI's command syntax and output format, so `bw` scripts keep working.
-
+* Shell completions offer entry names for `code`, `edit`, `remove` and
+  `history` as well as `get`, and configuration keys for `rbw config set`
+  and `unset`.
 * `rbw tui`, an interactive terminal UI: search, folders, copying, TOTP
   codes, password history, a password generator, and creating, editing and
   trashing entries of every type.
@@ -42,6 +44,7 @@ First release of the D3anDark/rbw fork.
   read a half-written file. `rbw tui` reloads it when it changes.
 * `rbw stop-agent` no longer waits forever when the exited agent is left
   unreaped, as under a container init that never calls wait.
+* `rbw config unset sync_interval` failed with "invalid config key".
 * Copying to the clipboard reports an error when the agent has no clipboard,
   instead of claiming success.
 

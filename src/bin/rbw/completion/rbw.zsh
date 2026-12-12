@@ -2,7 +2,9 @@ _rbw_wrapper() {
   local -a opts
   local cur prev folder res name user
 
-  if [[ "${(Q)words[2]}" == "get" ]] && [[ $CURRENT -gt 2 ]]; then
+  # commands that take an entry name; options other than get's come from _rbw
+  if [[ "${(Q)words[2]}" == (get|code|totp|edit|remove|rm|history) ]] && [[ $CURRENT -gt 2 ]] \
+    && { [[ "${(Q)words[2]}" == get ]] || [[ "${words[CURRENT]}" != -* ]]; }; then
     for (( i=3; i < CURRENT; i++ )); do
       cur="${(Q)words[i]}"
 

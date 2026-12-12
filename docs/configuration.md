@@ -14,6 +14,7 @@ config show`.
 | `lock_timeout` | `3600` | Seconds to keep the keys in memory. `0` never locks, see below. |
 | `sync_interval` | `3600` | Seconds between automatic syncs while the agent runs. `0` turns them off. |
 | `clipboard_timeout` | `30` | Seconds until copied values are cleared, unless something else was copied. `0` turns this off. |
+| `client_cert_path` | (unset) | A PEM file with a client certificate and key, for servers behind mutual TLS. |
 | `pinentry` | `pinentry` | The [pinentry](https://www.gnupg.org/related_software/pinentry/index.html) program for password prompts. |
 
 **`lock_timeout = 0`** disables automatic locking and also keeps the account

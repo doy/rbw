@@ -299,20 +299,34 @@ enum CompletionShell {
     Fig,
 }
 
+const CONFIG_KEYS: [&str; 11] = [
+    "email",
+    "sso_id",
+    "base_url",
+    "identity_url",
+    "ui_url",
+    "notifications_url",
+    "client_cert_path",
+    "lock_timeout",
+    "sync_interval",
+    "clipboard_timeout",
+    "pinentry",
+];
+
 #[derive(Debug, clap::Parser)]
 enum Config {
     #[command(about = "Show the values of all configuration settings")]
     Show,
     #[command(about = "Set a configuration option")]
     Set {
-        #[arg(help = "Configuration key to set")]
+        #[arg(help = "Configuration key to set", value_parser = CONFIG_KEYS)]
         key: String,
         #[arg(help = "Value to set the configuration option to")]
         value: String,
     },
     #[command(about = "Reset a configuration option to its default")]
     Unset {
-        #[arg(help = "Configuration key to unset")]
+        #[arg(help = "Configuration key to unset", value_parser = CONFIG_KEYS)]
         key: String,
     },
 }

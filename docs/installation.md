@@ -36,3 +36,23 @@ The system keyring is not supported on macOS.
 **Upgrading:** a new `rbw` replaces an agent left running by an older
 version on its next command, then unlocks again (from the keyring with
 `lock_timeout = 0`, otherwise with the master password).
+
+## Shell completion
+
+The packages install completions for bash, zsh and fish. Besides commands
+and options, they complete entry names for `get`, `code`, `edit`, `remove`
+and `history`, folders and `rbw config` keys, and fish also field names for
+`rbw get --field`. Entry names come
+from `rbw list`, so pressing Tab while the vault is locked asks for the
+master password.
+
+With the static archive or a source build, install them by hand:
+
+```sh
+rbw gen-completions bash > ~/.local/share/bash-completion/completions/rbw
+rbw gen-completions zsh > ~/.zfunc/_rbw    # ~/.zfunc must be in $fpath
+rbw gen-completions fish > ~/.config/fish/completions/rbw.fish
+```
+
+`rbw gen-completions` also prints scripts for nushell, elvish, PowerShell
+and Fig, which do not complete entry names.

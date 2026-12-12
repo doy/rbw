@@ -1307,6 +1307,9 @@ pub fn config_unset(key: &str) -> anyhow::Result<()> {
             config.lock_timeout = rbw::config::default_lock_timeout();
             rbw::keyring::forget(&config);
         }
+        "sync_interval" => {
+            config.sync_interval = rbw::config::default_sync_interval();
+        }
         "clipboard_timeout" => {
             config.clipboard_timeout =
                 rbw::config::default_clipboard_timeout();
