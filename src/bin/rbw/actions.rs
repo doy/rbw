@@ -129,13 +129,26 @@ pub fn encrypt_with_key(
     ))?;
 
     let res = sock.recv()?;
-    match res {
-        rbw::protocol::Response::Encrypt { cipherstring } => Ok(cipherstring),
+    let cipherstring = match res {
+        rbw::protocol::Response::Encrypt { cipherstring } => cipherstring,
         rbw::protocol::Response::Error { error } => {
-            Err(anyhow::anyhow!("failed to encrypt: {error}"))
+            return Err(anyhow::anyhow!("failed to encrypt: {error}"))
         }
-        _ => Err(anyhow::anyhow!("unexpected message: {res:?}")),
+        _ => return Err(anyhow::anyhow!("unexpected message: {res:?}")),
+    };
+    // an agent from upstream rbw with the same version number ignores
+    // entry_key and encrypts with the account key, which would corrupt the
+    // entry; make sure the item key can read the result back
+    if entry_key.is_some()
+        && decrypt(&cipherstring, entry_key, org_id).ok().as_deref()
+            != Some(plaintext)
+    {
+        return Err(anyhow::anyhow!(
+            "the running rbw-agent does not support individual item keys; \
+             run `rbw stop-agent` and try again"
+        ));
     }
+    Ok(cipherstring)
 }
 
 pub fn clipboard_store(text: &str) -> anyhow::Result<()> {

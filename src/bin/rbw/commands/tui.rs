@@ -11,11 +11,11 @@ use ratatui::{
         execute,
     },
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style, Stylize as _},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{
-        Block, Cell, Clear, List, ListItem, ListState, Paragraph,
-        Row as TRow, Table, TableState, Wrap,
+        Block, BorderType, Cell, Clear, HighlightSpacing, List, ListItem,
+        ListState, Padding, Paragraph, Row as TRow, Table, TableState, Wrap,
     },
     DefaultTerminal, Frame,
 };
@@ -62,18 +62,6 @@ impl Row {
         if self.totp {
             generate_totp(&self.value)
                 .unwrap_or_else(|e| format!("error: {e}"))
-        } else {
-            self.value.clone()
-        }
-    }
-
-    fn shown(&self, reveal: bool) -> String {
-        if self.totp {
-            let left = parse_totp_secret(&self.value)
-                .map_or(0, |p| p.period - now_secs() % p.period.max(1));
-            format!("{}  ({left}s)", self.current())
-        } else if self.secret && !reveal {
-            "••••••••".to_string()
         } else {
             self.value.clone()
         }
@@ -140,7 +128,9 @@ struct App {
     detail: Option<Detail>,
     form: Option<Form>,
     popup: Option<Popup>,
-    status: Option<(String, Instant)>,
+    // message, when it was set, whether it is an error
+    status: Option<(String, Instant, bool)>,
+    email: String,
     locked: bool,
     gen_len: usize,
     gen_ty: usize,
@@ -164,6 +154,7 @@ pub fn run() -> anyhow::Result<()> {
         form: None,
         popup: None,
         status: None,
+        email: config.email.clone().unwrap_or_default(),
         locked: false,
         gen_len: 24,
         gen_ty: 0,
@@ -310,7 +301,11 @@ impl App {
     }
 
     fn set_status(&mut self, msg: impl Into<String>) {
-        self.status = Some((msg.into(), Instant::now()));
+        self.status = Some((msg.into(), Instant::now(), false));
+    }
+
+    fn set_error(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now(), true));
     }
 
     fn lock_screen(&mut self) {
@@ -420,7 +415,7 @@ impl App {
             Ok(()) => {
                 self.set_status(format!("Copied {}", label.to_lowercase()));
             }
-            Err(e) => self.set_status(format!("Copy failed: {e:#}")),
+            Err(e) => self.set_error(format!("Copy failed: {e:#}")),
         }
     }
 
@@ -475,7 +470,7 @@ impl App {
                 std::thread::spawn(move || child.wait());
                 self.set_status(format!("Opened {uri}"));
             }
-            Err(e) => self.set_status(format!("Couldn't run {opener}: {e}")),
+            Err(e) => self.set_error(format!("Couldn't run {opener}: {e}")),
         }
     }
 
@@ -592,7 +587,7 @@ impl App {
             if self
                 .status
                 .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > STATUS_TTL)
+                .is_some_and(|(_, at, _)| at.elapsed() > STATUS_TTL)
             {
                 self.status = None;
             }
@@ -612,7 +607,7 @@ impl App {
                     _ => Ok(()),
                 };
                 if let Err(e) = res {
-                    self.set_status(format!("Error: {e:#}"));
+                    self.set_error(format!("Error: {e:#}"));
                 }
             }
             if !self.locked && last_check.elapsed() >= TICK {
@@ -1070,58 +1065,142 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
-        let [main, footer] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)])
-                .areas(f.area());
+        let [header, main, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(f.area());
+        self.draw_header(f, header);
 
-        let help = if self.locked {
-            draw_locked(f, main);
-            "Enter unlock  Esc quit"
+        let hints: &[(&str, &str)] = if self.locked {
+            draw_locked(f, main, &self.email);
+            &[("Enter", "unlock"), ("Esc", "quit")]
         } else if let Some(form) = &self.form {
             draw_form(f, main, form);
-            "^s save  Esc cancel  Enter next/edit  ^g generate  ^r show  ^f/^h add field  ^x remove field"
+            &[
+                ("^s", "save"),
+                ("Esc", "cancel"),
+                ("Enter", "next / edit"),
+                ("^g", "generate"),
+                ("^r", "show secrets"),
+                ("^f ^h", "add field"),
+                ("^x", "remove field"),
+            ]
         } else {
             let [side, body] = Layout::horizontal([
-                Constraint::Length(22),
+                Constraint::Length(24),
                 Constraint::Min(0),
             ])
             .areas(main);
             self.draw_folders(f, side);
             if let Some(detail) = &mut self.detail {
                 draw_detail(f, body, detail);
-                "Enter copy  p/u/t copy pw/user/totp  s show  e edit  h history  o open  d trash  Esc back  F1 help"
+                &[
+                    ("F1", "help"),
+                    ("Enter", "copy"),
+                    ("p u t", "password / user / code"),
+                    ("s", "show"),
+                    ("e", "edit"),
+                    ("h", "history"),
+                    ("o", "open"),
+                    ("d", "trash"),
+                    ("Esc", "back"),
+                ]
             } else {
                 self.draw_list(f, body);
-                "Enter open  ^y/^b/^t copy pw/user/totp  ^a new  ^e edit  ^d trash  ^g generate  ^r sync  ^l lock  F1 help"
+                &[
+                    ("F1", "help"),
+                    ("Enter", "open"),
+                    ("^y ^b ^t", "password / user / code"),
+                    ("^a", "new"),
+                    ("^e", "edit"),
+                    ("^g", "generate"),
+                    ("^r", "sync"),
+                    ("^l", "lock"),
+                ]
             }
         };
-        let footer_text = self.status.as_ref().map_or_else(
-            || Line::from(help.dark_gray()),
-            |(msg, _)| Line::from(msg.as_str().bold()),
-        );
-        f.render_widget(Paragraph::new(footer_text), footer);
+        let footer_line = match &self.status {
+            Some((msg, _, true)) => {
+                Line::from(Span::styled(format!(" {msg}"), theme::error()))
+            }
+            Some((msg, _, false)) => {
+                Line::from(Span::styled(format!(" {msg}"), theme::success()))
+            }
+            None => hint_line(hints, footer.width),
+        };
+        f.render_widget(Paragraph::new(footer_line), footer);
 
         if let Some(popup) = &mut self.popup {
             draw_popup(f, popup, self.detail.as_ref());
         }
     }
 
-    fn draw_folders(&mut self, f: &mut Frame, area: Rect) {
-        let mut names = vec!["All".to_string(), "No folder".to_string()];
-        names.extend(self.folders.iter().cloned());
-        let border = if self.folders_focused {
-            Style::default().add_modifier(Modifier::BOLD)
+    fn draw_header(&self, f: &mut Frame, area: Rect) {
+        let left = Line::from(vec![
+            Span::styled(" rbw ", theme::badge()),
+            Span::raw("  "),
+            Span::styled(self.email.as_str(), theme::dim()),
+        ]);
+        let right = if self.locked {
+            Line::from(Span::styled("locked ", theme::warning()))
         } else {
-            Style::default().dark_gray()
+            let count = self.items.len();
+            let noun = if count == 1 { "entry" } else { "entries" };
+            Line::from(Span::styled(format!("{count} {noun} "), theme::dim()))
         };
+        f.render_widget(Paragraph::new(left), area);
+        f.render_widget(Paragraph::new(right.right_aligned()), area);
+    }
+
+    fn draw_folders(&mut self, f: &mut Frame, area: Rect) {
+        let mut counts = std::collections::HashMap::new();
+        let mut no_folder = 0;
+        for item in &self.items {
+            match &item.folder {
+                Some(folder) => {
+                    *counts.entry(folder.as_str()).or_insert(0) += 1;
+                }
+                None => no_folder += 1,
+            }
+        }
+        let mut entries =
+            vec![("All", self.items.len()), ("No folder", no_folder)];
+        entries.extend(self.folders.iter().map(|f| {
+            (f.as_str(), counts.get(f.as_str()).copied().unwrap_or(0))
+        }));
+        // borders, padding and the highlight symbol
+        let inner = usize::from(area.width.saturating_sub(6));
+        let items: Vec<ListItem> = entries
+            .into_iter()
+            .map(|(name, count)| {
+                let count = count.to_string();
+                let room = inner.saturating_sub(count.len() + 1);
+                let name: String = if name.chars().count() > room {
+                    let mut short: String =
+                        name.chars().take(room.saturating_sub(1)).collect();
+                    short.push('…');
+                    short
+                } else {
+                    name.to_string()
+                };
+                let pad =
+                    inner.saturating_sub(name.chars().count() + count.len());
+                ListItem::new(Line::from(vec![
+                    Span::raw(name),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(count, theme::dim()),
+                ]))
+            })
+            .collect();
+        let focused = self.folders_focused;
         f.render_stateful_widget(
-            List::new(names)
-                .block(
-                    Block::bordered().title("Folders").border_style(border),
-                )
-                .highlight_style(
-                    Style::default().add_modifier(Modifier::REVERSED),
-                ),
+            List::new(items)
+                .block(panel("Folders", focused))
+                .highlight_style(theme::selection(focused))
+                .highlight_symbol("▌")
+                .highlight_spacing(HighlightSpacing::Always),
             area,
             &mut self.folder_state,
         );
@@ -1131,50 +1210,74 @@ impl App {
         let [search, list] =
             Layout::vertical([Constraint::Length(3), Constraint::Min(0)])
                 .areas(area);
+        let focused = !self.folders_focused;
+        let input = if self.query.is_empty() {
+            Line::from(vec![
+                Span::styled("› ", theme::accent()),
+                Span::styled("name, user, folder or URI", theme::dim()),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("› ", theme::accent()),
+                Span::raw(self.query.as_str()),
+            ])
+        };
         f.render_widget(
-            Paragraph::new(self.query.as_str()).block(
-                Block::bordered().title(format!(
-                    "Search ({}/{})",
-                    self.filtered.len(),
-                    self.items.len()
-                )),
+            Paragraph::new(input).block(
+                panel("Search", focused).title(
+                    Line::from(Span::styled(
+                        format!(
+                            " {}/{} ",
+                            self.filtered.len(),
+                            self.items.len()
+                        ),
+                        theme::dim(),
+                    ))
+                    .right_aligned(),
+                ),
             ),
             search,
         );
-        if !self.folders_focused {
+        if focused {
             let x =
                 u16::try_from(self.query.chars().count()).unwrap_or(u16::MAX);
             f.set_cursor_position((
-                search
-                    .x
-                    .saturating_add(1)
+                (search.x + 4)
                     .saturating_add(x)
                     .min(search.right().saturating_sub(2)),
                 search.y + 1,
             ));
+        }
+
+        let block = panel("Entries", focused);
+        if self.filtered.is_empty() {
+            let empty = if self.items.is_empty() {
+                "The vault is empty. Press ^a to add an entry."
+            } else {
+                "Nothing matches the search."
+            };
+            f.render_widget(
+                Paragraph::new(Span::styled(empty, theme::dim()))
+                    .block(block),
+                list,
+            );
+            return;
         }
         let rows = self.filtered.iter().map(|&i| {
             let item = &self.items[i];
             TRow::new([
                 Cell::from(item.name.as_str()),
                 Cell::from(item.user.as_str()),
-                Cell::from(item.folder.as_deref().unwrap_or("")),
-                Cell::from(item.kind.as_str()),
+                Cell::from(Span::styled(
+                    item.folder.as_deref().unwrap_or(""),
+                    theme::dim(),
+                )),
+                Cell::from(Span::styled(
+                    item.kind.as_str(),
+                    theme::kind(&item.kind),
+                )),
             ])
         });
-        let empty = if self.items.is_empty() {
-            "The vault is empty. ^a adds an entry."
-        } else {
-            "No matching entries"
-        };
-        let block = Block::bordered();
-        if self.filtered.is_empty() {
-            f.render_widget(
-                Paragraph::new(empty.dark_gray()).block(block),
-                list,
-            );
-            return;
-        }
         f.render_stateful_widget(
             Table::new(
                 rows,
@@ -1185,15 +1288,168 @@ impl App {
                     Constraint::Length(9),
                 ],
             )
-            .header(TRow::new(["Name", "Username", "Folder", "Type"]).bold())
+            .column_spacing(2)
+            .header(
+                TRow::new(["Name", "Username", "Folder", "Type"])
+                    .style(theme::heading()),
+            )
             .block(block)
-            .row_highlight_style(
-                Style::default().add_modifier(Modifier::REVERSED),
-            ),
+            .row_highlight_style(theme::selection(focused))
+            .highlight_symbol(Line::from("▌").style(theme::accent()))
+            .highlight_spacing(HighlightSpacing::Always),
             list,
             &mut self.table,
         );
     }
+}
+
+// colors come from the terminal palette, so they follow its theme;
+// NO_COLOR (https://no-color.org) turns them off
+mod theme {
+    use ratatui::style::{Color, Modifier, Style};
+
+    static NO_COLOR: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| {
+            std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+        });
+
+    fn fg(color: Color) -> Style {
+        if *NO_COLOR {
+            Style::new()
+        } else {
+            Style::new().fg(color)
+        }
+    }
+
+    pub fn accent() -> Style {
+        fg(Color::Cyan)
+    }
+
+    pub fn dim() -> Style {
+        if *NO_COLOR {
+            Style::new().add_modifier(Modifier::DIM)
+        } else {
+            Style::new().fg(Color::DarkGray)
+        }
+    }
+
+    pub fn heading() -> Style {
+        dim().add_modifier(Modifier::BOLD)
+    }
+
+    pub fn title() -> Style {
+        Style::new().add_modifier(Modifier::BOLD)
+    }
+
+    pub fn success() -> Style {
+        fg(Color::Green).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn warning() -> Style {
+        fg(Color::Yellow).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn error() -> Style {
+        fg(Color::Red).add_modifier(Modifier::BOLD)
+    }
+
+    pub fn link() -> Style {
+        accent().add_modifier(Modifier::UNDERLINED)
+    }
+
+    pub fn badge() -> Style {
+        if *NO_COLOR {
+            Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::new()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+
+    pub fn border(focused: bool) -> Style {
+        if focused {
+            accent()
+        } else {
+            dim()
+        }
+    }
+
+    // a focused list gets a filled row, an unfocused one only keeps its mark
+    pub fn selection(focused: bool) -> Style {
+        if !focused {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else if *NO_COLOR {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new()
+                .bg(Color::DarkGray)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+
+    pub fn kind(kind: &str) -> Style {
+        match kind {
+            "Login" => fg(Color::Blue),
+            "Note" => fg(Color::Yellow),
+            "Card" => fg(Color::Magenta),
+            "Identity" => fg(Color::Green),
+            _ => fg(Color::Red),
+        }
+    }
+
+    // green while there is time left to type the code, red at the end
+    pub fn countdown(left: u64) -> Style {
+        match left {
+            0..=5 => fg(Color::Red),
+            6..=10 => fg(Color::Yellow),
+            _ => fg(Color::Green),
+        }
+    }
+}
+
+fn panel(title: &str, focused: bool) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border(focused))
+        .title(Line::from(Span::styled(
+            format!(" {title} "),
+            theme::title(),
+        )))
+        .padding(Padding::horizontal(1))
+}
+
+fn popup_block(title: &str, border: Style) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Line::from(Span::styled(
+            format!(" {title} "),
+            theme::title(),
+        )))
+        .padding(Padding::new(2, 2, 1, 1))
+}
+
+// drops the hints that do not fit, so order them by importance
+fn hint_line(hints: &[(&str, &str)], width: u16) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+    for (i, (key, desc)) in hints.iter().enumerate() {
+        let sep = if i > 0 { 5 } else { 0 };
+        used += sep + key.chars().count() + 1 + desc.chars().count();
+        if used > usize::from(width) {
+            break;
+        }
+        if i > 0 {
+            spans.push(Span::styled("  ·  ", theme::dim()));
+        }
+        spans.push(Span::styled((*key).to_string(), theme::accent()));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled((*desc).to_string(), theme::dim()));
+    }
+    Line::from(spans)
 }
 
 fn label_width<'a>(labels: impl Iterator<Item = &'a str>) -> usize {
@@ -1204,19 +1460,57 @@ fn label_width<'a>(labels: impl Iterator<Item = &'a str>) -> usize {
         .clamp(8, 20)
 }
 
-fn value_lines(label: &str, value: &str, width: usize) -> Text<'static> {
-    let mut lines = value.split('\n');
-    let mut text = Text::from(Line::from(vec![
-        Span::styled(
-            format!("{label:<width$}  "),
-            Style::default().dark_gray(),
-        ),
-        Span::raw(lines.next().unwrap_or("").to_string()),
-    ]));
-    for line in lines {
-        text.push_line(Line::from(format!("{:width$}  {line}", "")));
+// a label column and a value that may span several lines
+fn field_text(
+    label: Span<'static>,
+    width: usize,
+    value: Vec<Span<'static>>,
+    rest: &[&str],
+    rest_style: Style,
+) -> Text<'static> {
+    let pad = width.saturating_sub(label.width()) + 2;
+    let mut first = vec![label, Span::raw(" ".repeat(pad))];
+    first.extend(value);
+    let mut text = Text::from(Line::from(first));
+    for line in rest {
+        text.push_line(Line::from(vec![
+            Span::raw(" ".repeat(width + 2)),
+            Span::styled((*line).to_string(), rest_style),
+        ]));
     }
     text
+}
+
+fn masked() -> Span<'static> {
+    Span::styled("••••••••", theme::dim())
+}
+
+fn totp_spans(row: &Row) -> Vec<Span<'static>> {
+    let code = row.current();
+    let Ok(params) = parse_totp_secret(&row.value) else {
+        return vec![Span::styled(code, theme::error())];
+    };
+    let period = params.period.max(1);
+    let left = period - now_secs() % period;
+    // group the digits like authenticator apps do
+    let mid = code.len() / 2;
+    let grouped =
+        if code.chars().all(|c| c.is_ascii_digit()) && code.len() >= 6 {
+            format!("{} {}", &code[..mid], &code[mid..])
+        } else {
+            code
+        };
+    let total: usize = 10;
+    let filled = usize::try_from(left * 10 / period)
+        .unwrap_or(total)
+        .min(total);
+    vec![
+        Span::styled(grouped, theme::accent().add_modifier(Modifier::BOLD)),
+        Span::raw("   "),
+        Span::styled("━".repeat(filled), theme::countdown(left)),
+        Span::styled("━".repeat(total - filled), theme::dim()),
+        Span::styled(format!(" {left:>2}s"), theme::dim()),
+    ]
 }
 
 fn draw_detail(f: &mut Frame, area: Rect, detail: &mut Detail) {
@@ -1226,23 +1520,64 @@ fn draw_detail(f: &mut Frame, area: Rect, detail: &mut Detail) {
         .rows
         .iter()
         .map(|r| {
-            ListItem::new(value_lines(
-                &r.label,
-                &r.shown(detail.reveal),
+            let label = Span::styled(r.label.clone(), theme::dim());
+            if r.totp {
+                return ListItem::new(field_text(
+                    label,
+                    width,
+                    totp_spans(r),
+                    &[],
+                    Style::new(),
+                ));
+            }
+            if r.secret && !detail.reveal {
+                return ListItem::new(field_text(
+                    label,
+                    width,
+                    vec![masked()],
+                    &[],
+                    Style::new(),
+                ));
+            }
+            let mut lines = r.value.split('\n');
+            let first = lines.next().unwrap_or("").to_string();
+            let rest: Vec<&str> = lines.collect();
+            let style = if r.uri { theme::link() } else { Style::new() };
+            ListItem::new(field_text(
+                label,
                 width,
+                vec![Span::styled(first, style)],
+                &rest,
+                style,
             ))
         })
         .collect();
-    let mut title = format!("{} ({})", c.name, Kind::of(&c.data).label());
-    if let Some(folder) = &c.folder {
-        title = format!("{folder} / {title}");
+    let kind = Kind::of(&c.data).label();
+    let meta = c.folder.as_ref().map_or_else(
+        || kind.to_string(),
+        |folder| format!("{kind} · {folder}"),
+    );
+    let block = panel(&c.name, true).title(
+        Line::from(Span::styled(format!(" {meta} "), theme::dim()))
+            .right_aligned(),
+    );
+    if items.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(
+                "This entry has no fields.",
+                theme::dim(),
+            ))
+            .block(block),
+            area,
+        );
+        return;
     }
     f.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(title))
-            .highlight_style(
-                Style::default().add_modifier(Modifier::REVERSED),
-            ),
+            .block(block)
+            .highlight_style(theme::selection(true))
+            .highlight_symbol("▌")
+            .highlight_spacing(HighlightSpacing::Always),
         area,
         &mut detail.state,
     );
@@ -1251,24 +1586,61 @@ fn draw_detail(f: &mut Frame, area: Rect, detail: &mut Detail) {
 fn draw_form(f: &mut Frame, area: Rect, form: &Form) {
     let width = label_width(form.rows.iter().map(|r| r.label.as_str()));
     let mut cursor = None;
+    // top border, then one line per row line
     let mut y = area.y + 1;
     let items: Vec<ListItem> = form
         .rows
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let value = if r.secret && !form.reveal && !r.value.is_empty() {
-                "•".repeat(r.value.chars().count().min(32))
-            } else if r.multiline && r.value.is_empty() {
-                "(Enter to edit)".to_string()
+            let selected = i == form.selected;
+            let label = if selected {
+                Span::styled(
+                    r.label.clone(),
+                    theme::accent().add_modifier(Modifier::BOLD),
+                )
             } else {
-                r.value.clone()
+                Span::styled(r.label.clone(), theme::dim())
             };
-            let text = value_lines(&r.label, &value, width);
-            if i == form.selected && !r.multiline {
-                let x = width + 2 + form.cursor.min(value.chars().count());
+            let (value, rest, shown_len): (
+                Vec<Span<'static>>,
+                Vec<String>,
+                usize,
+            ) = if r.secret && !form.reveal && !r.value.is_empty() {
+                let dots = r.value.chars().count().min(32);
+                (
+                    vec![Span::styled("•".repeat(dots), theme::dim())],
+                    vec![],
+                    dots,
+                )
+            } else if r.value.is_empty() {
+                let hint = if r.multiline {
+                    "Enter opens $EDITOR"
+                } else if i == 0 {
+                    "required"
+                } else {
+                    ""
+                };
+                let hint = if selected && !r.multiline { "" } else { hint };
+                (vec![Span::styled(hint, theme::dim())], vec![], 0)
+            } else {
+                let mut lines = r.value.split('\n');
+                let first = lines.next().unwrap_or("").to_string();
+                let len = first.chars().count();
+                (
+                    vec![Span::raw(first)],
+                    lines.map(str::to_string).collect(),
+                    len,
+                )
+            };
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let text = field_text(label, width, value, &rest, Style::new());
+            if selected && !r.multiline {
+                // highlight symbol, label column, gap
+                let x = 1 + width + 2 + form.cursor.min(shown_len);
                 cursor = Some((
-                    area.x + 1 + u16::try_from(x).unwrap_or(u16::MAX),
+                    (area.x + 2)
+                        .saturating_add(u16::try_from(x).unwrap_or(u16::MAX)),
                     y,
                 ));
             }
@@ -1276,15 +1648,20 @@ fn draw_form(f: &mut Frame, area: Rect, form: &Form) {
             ListItem::new(text)
         })
         .collect();
-    let title = match &form.id {
-        Some(_) => format!("Edit {}", form.kind.label()),
-        None => format!("New {}", form.kind.label()),
-    };
+    let verb = if form.id.is_some() { "Edit" } else { "New" };
+    let mut block = panel(&format!("{verb} {}", form.kind.label()), true);
+    if form.dirty {
+        block = block.title(
+            Line::from(Span::styled(" unsaved ", theme::warning()))
+                .right_aligned(),
+        );
+    }
     let mut state = ListState::default().with_selected(Some(form.selected));
     f.render_stateful_widget(
         List::new(items)
-            .block(Block::bordered().title(title))
-            .highlight_style(Style::default().add_modifier(Modifier::BOLD)),
+            .block(block)
+            .highlight_symbol("▌")
+            .highlight_spacing(HighlightSpacing::Always),
         area,
         &mut state,
     );
@@ -1300,12 +1677,22 @@ fn draw_form(f: &mut Frame, area: Rect, form: &Form) {
     }
 }
 
-fn draw_locked(f: &mut Frame, area: Rect) {
-    let area = popup_area(area, 44, 5);
+fn draw_locked(f: &mut Frame, area: Rect, email: &str) {
+    let area = popup_area(area, 46, 8);
     f.render_widget(
-        Paragraph::new("The vault is locked.\nPress Enter to unlock.")
-            .centered()
-            .block(Block::bordered().title("rbw")),
+        Paragraph::new(vec![
+            Line::from(Span::styled("The vault is locked", theme::title())),
+            Line::from(Span::styled(email.to_string(), theme::dim())),
+            Line::default(),
+            Line::from(vec![
+                Span::styled("Enter", theme::accent()),
+                Span::styled(" unlock  ·  ", theme::dim()),
+                Span::styled("Esc", theme::accent()),
+                Span::styled(" quit", theme::dim()),
+            ]),
+        ])
+        .centered()
+        .block(popup_block("rbw", theme::accent())),
         area,
     );
 }
@@ -1321,133 +1708,238 @@ fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-const HELP: &str = "\
-List
-  type            filter (all words must match)
-  Tab             focus the folder list
-  Enter           open the entry
-  ^y ^b ^t        copy password, username, TOTP code
-  ^o              open the first URI
-  ^a ^e ^d        new entry, edit, move to trash
-  ^g              password generator
-  ^r              sync      ^l lock      Esc/^q quit
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "List",
+        &[
+            ("type", "filter, every word has to match"),
+            ("Tab", "move between folders and entries"),
+            ("Enter", "open the entry"),
+            ("^y ^b ^t", "copy password, username, TOTP code"),
+            ("^o", "open the first URI"),
+            ("^a ^e ^d", "new entry, edit, move to trash"),
+            ("^g", "password generator"),
+            ("^r ^l", "sync, lock"),
+            ("Esc ^q", "clear the search, quit"),
+        ],
+    ),
+    (
+        "Entry",
+        &[
+            ("j k Enter", "select, copy the selected field"),
+            ("p u t", "copy password, username, TOTP code"),
+            ("s", "show or hide secrets"),
+            ("e d h o", "edit, trash, history, open URI"),
+        ],
+    ),
+    (
+        "Form",
+        &[
+            ("^s Esc", "save, cancel"),
+            ("^g ^r", "generate password, show secrets"),
+            ("Enter", "next field, or $EDITOR for notes"),
+        ],
+    ),
+];
 
-Entry
-  j/k Enter       select, copy the selected field
-  p u t           copy password, username, TOTP code
-  s               show or hide secrets
-  e d h o         edit, trash, password history, open URI
-
-Form
-  ^s save   Esc cancel   ^g generate password
-  Enter on Notes, URIs or keys opens $EDITOR";
+fn help_text() -> Text<'static> {
+    let mut text = Text::default();
+    for (i, (section, keys)) in HELP.iter().enumerate() {
+        if i > 0 {
+            text.push_line(Line::default());
+        }
+        text.push_line(Line::from(Span::styled(*section, theme::heading())));
+        for (key, desc) in *keys {
+            text.push_line(Line::from(vec![
+                Span::styled(format!("{key:<12}"), theme::accent()),
+                Span::raw(*desc),
+            ]));
+        }
+    }
+    text
+}
 
 fn draw_popup(f: &mut Frame, popup: &mut Popup, detail: Option<&Detail>) {
     let area = f.area();
     match popup {
         Popup::Help => {
-            let area = popup_area(area, 62, 28);
+            let text = help_text();
+            let height = u16::try_from(text.height()).unwrap_or(u16::MAX) + 4;
+            let area = popup_area(area, 60, height);
             f.render_widget(Clear, area);
             f.render_widget(
-                Paragraph::new(HELP)
-                    .block(Block::bordered().title("Keys (any key closes)")),
+                Paragraph::new(text).block(
+                    popup_block("Keys", theme::accent()).title_bottom(
+                        Line::from(Span::styled(
+                            " any key closes ",
+                            theme::dim(),
+                        ))
+                        .right_aligned(),
+                    ),
+                ),
                 area,
             );
         }
-        Popup::Confirm(msg, _) => {
-            let area = popup_area(area, 56, 5);
+        Popup::Confirm(msg, action) => {
+            let border = match action {
+                Confirm::Trash(_) => theme::error(),
+                Confirm::DiscardForm => theme::warning(),
+            };
+            let area = popup_area(area, 56, 7);
             f.render_widget(Clear, area);
             f.render_widget(
-                Paragraph::new(format!("{msg}\n\ny: yes   n: no"))
-                    .wrap(Wrap { trim: false })
-                    .block(Block::bordered().title("Confirm")),
+                Paragraph::new(vec![
+                    Line::from(msg.as_str()),
+                    Line::default(),
+                    Line::from(vec![
+                        Span::styled("y", theme::accent()),
+                        Span::styled(" yes  ·  ", theme::dim()),
+                        Span::styled("n", theme::accent()),
+                        Span::styled(" no", theme::dim()),
+                    ]),
+                ])
+                .wrap(Wrap { trim: false })
+                .block(popup_block("Confirm", border)),
                 area,
             );
         }
         Popup::Generator(generator) => {
-            let area = popup_area(area, 70, 7);
+            let area = popup_area(area, 72, 8);
             f.render_widget(Clear, area);
-            let unit =
-                if GEN_TYPES[generator.ty].1 == rbw::pwgen::Type::Diceware {
-                    "words"
-                } else {
-                    "characters"
-                };
+            let words =
+                GEN_TYPES[generator.ty].1 == rbw::pwgen::Type::Diceware;
+            let unit = if words { "words" } else { "characters" };
             let action = if generator.for_form { "use" } else { "copy" };
             f.render_widget(
                 Paragraph::new(vec![
-                    Line::from(generator.value.as_str().bold()),
-                    Line::default(),
-                    Line::from(format!(
-                        "{} {unit}, {}",
-                        generator.len, GEN_TYPES[generator.ty].0
+                    Line::from(Span::styled(
+                        generator.value.as_str(),
+                        theme::accent().add_modifier(Modifier::BOLD),
                     )),
-                    Line::from(format!(
-                        "Left/Right length  Tab type  Space new  Enter {action}  Esc close"
-                    ).dark_gray()),
+                    Line::default(),
+                    Line::from(Span::styled(
+                        format!(
+                            "{} {unit} · {}",
+                            generator.len, GEN_TYPES[generator.ty].0
+                        ),
+                        theme::dim(),
+                    )),
+                    hint_line(
+                        &[
+                            ("← →", "length"),
+                            ("Tab", "type"),
+                            ("Space", "new"),
+                            ("Enter", action),
+                        ],
+                        u16::MAX,
+                    ),
                 ])
+                .centered()
                 .wrap(Wrap { trim: false })
-                .block(Block::bordered().title("Password generator")),
+                .block(popup_block("Password generator", theme::accent())),
                 area,
             );
         }
         Popup::History(state, reveal) => {
             let Some(detail) = detail else { return };
-            let area = popup_area(area, 70, 12);
+            let height = u16::try_from(detail.cipher.history.len())
+                .unwrap_or(10)
+                .min(10)
+                + 4;
+            let area = popup_area(area, 72, height);
             f.render_widget(Clear, area);
             let items: Vec<ListItem> = detail
                 .cipher
                 .history
                 .iter()
                 .map(|h| {
+                    // show the date and minutes, not the full timestamp
+                    let date: String =
+                        h.last_used_date.chars().take(16).collect();
+                    let date = date.replace('T', " ");
                     let pw = if *reveal {
-                        h.password.clone()
+                        Span::raw(h.password.clone())
                     } else {
-                        "••••••••".to_string()
+                        masked()
                     };
-                    ListItem::new(format!("{}  {pw}", h.last_used_date))
+                    ListItem::new(Line::from(vec![
+                        Span::styled(format!("{date:<18}"), theme::dim()),
+                        pw,
+                    ]))
                 })
                 .collect();
             f.render_stateful_widget(
                 List::new(items)
                     .block(
                         Block::bordered()
-                            .title("Password history (Enter copy, s show)"),
+                            .border_type(BorderType::Rounded)
+                            .border_style(theme::accent())
+                            .title(Line::from(Span::styled(
+                                " Password history ",
+                                theme::title(),
+                            )))
+                            .title_bottom(
+                                hint_line(
+                                    &[
+                                        ("Enter", "copy"),
+                                        ("s", "show"),
+                                        ("Esc", "close"),
+                                    ],
+                                    u16::MAX,
+                                )
+                                .right_aligned(),
+                            )
+                            .padding(Padding::new(1, 1, 1, 0)),
                     )
-                    .highlight_style(
-                        Style::default().add_modifier(Modifier::REVERSED),
-                    ),
+                    .highlight_style(theme::selection(true))
+                    .highlight_symbol("▌")
+                    .highlight_spacing(HighlightSpacing::Always),
                 area,
                 state,
             );
         }
         Popup::NewEntry(state) => {
-            let area = popup_area(area, 30, 7);
+            let area = popup_area(area, 32, 9);
             f.render_widget(Clear, area);
             f.render_stateful_widget(
                 List::new(Kind::ALL.iter().map(|k| k.label()))
-                    .block(Block::bordered().title("New entry"))
-                    .highlight_style(
-                        Style::default().add_modifier(Modifier::REVERSED),
-                    ),
+                    .block(
+                        Block::bordered()
+                            .border_type(BorderType::Rounded)
+                            .border_style(theme::accent())
+                            .title(Line::from(Span::styled(
+                                " New entry ",
+                                theme::title(),
+                            )))
+                            .padding(Padding::new(1, 1, 1, 0)),
+                    )
+                    .highlight_style(theme::selection(true))
+                    .highlight_symbol("▌")
+                    .highlight_spacing(HighlightSpacing::Always),
                 area,
                 state,
             );
         }
         Popup::Prompt(title, value, _) => {
-            let area = popup_area(area, 50, 3);
+            let area = popup_area(area, 52, 5);
             f.render_widget(Clear, area);
             f.render_widget(
-                Paragraph::new(value.as_str())
-                    .block(Block::bordered().title(title.as_str())),
+                Paragraph::new(Line::from(vec![
+                    Span::styled("› ", theme::accent()),
+                    Span::raw(value.as_str()),
+                ]))
+                .block(
+                    popup_block(title, theme::accent())
+                        .padding(Padding::new(1, 1, 1, 0)),
+                ),
                 area,
             );
             let x = u16::try_from(value.chars().count()).unwrap_or(u16::MAX);
             f.set_cursor_position((
-                (area.x + 1)
+                (area.x + 4)
                     .saturating_add(x)
                     .min(area.right().saturating_sub(2)),
-                area.y + 1,
+                area.y + 2,
             ));
         }
     }

@@ -17,7 +17,9 @@
   recent vaultwarden versions (seen on 1.37.5), which require `encryptedFor`.
 * `rbw edit` encrypted new values of entries that have an individual item key
   with the account key and did not send the item key back. New values are now
-  encrypted with the item key, which is kept.
+  encrypted with the item key, which is kept. Against an older running agent
+  that cannot do this, the edit stops with an error instead of corrupting
+  the entry.
 * Copying to the clipboard reports an error when the agent has no clipboard,
   instead of claiming success.
 
