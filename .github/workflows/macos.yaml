@@ -1,0 +1,43 @@
+name: macos
+on:
+  push:
+    branches: [usability]
+  workflow_dispatch: {}
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: cargo test --locked
+      - name: build
+        run: |
+          set -eu
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p completion
+          for shell in bash zsh fish; do
+            target/aarch64-apple-darwin/release/rbw gen-completions "$shell" > "completion/$shell"
+          done
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            dir=target/$target/release
+            file "$dir/rbw" "$dir/rbw-agent"
+            tar czf "rbw_${version}_${target}.tar.gz" -C "$dir" rbw rbw-agent -C "$GITHUB_WORKSPACE" completion
+          done
+      - name: smoke test
+        run: |
+          set -eu
+          target/aarch64-apple-darwin/release/rbw --version
+          # the Intel build runs only where Rosetta is installed
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 target/x86_64-apple-darwin/release/rbw --version
+          else
+            echo "no Rosetta on this runner, x86_64 binary not run"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rbw-macos
+          path: rbw_*.tar.gz
