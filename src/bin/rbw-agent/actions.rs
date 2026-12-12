@@ -692,6 +692,7 @@ pub async fn encrypt(
     sock: &mut crate::sock::Sock,
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     plaintext: &str,
+    entry_key: Option<&str>,
     org_id: Option<&str>,
 ) -> anyhow::Result<()> {
     let state = state.lock().await;
@@ -700,8 +701,21 @@ pub async fn encrypt(
             "failed to find encryption keys in in-memory state"
         ));
     };
+    let entry_key = entry_key
+        .map(|entry_key| {
+            let key_cipherstring = rbw::cipherstring::CipherString::new(
+                entry_key,
+            )
+            .context("failed to parse individual item encryption key")?;
+            anyhow::Ok(rbw::locked::Keys::new(
+                key_cipherstring.decrypt_locked_symmetric(keys).context(
+                    "failed to decrypt individual item encryption key",
+                )?,
+            ))
+        })
+        .transpose()?;
     let cipherstring = rbw::cipherstring::CipherString::encrypt_symmetric(
-        keys,
+        entry_key.as_ref().unwrap_or(keys),
         plaintext.as_bytes(),
     )
     .context("failed to encrypt plaintext secret")?;
@@ -717,12 +731,42 @@ pub async fn clipboard_store(
     state: std::sync::Arc<tokio::sync::Mutex<crate::state::State>>,
     text: &str,
 ) -> anyhow::Result<()> {
-    let mut state = state.lock().await;
-    if let Some(clipboard) = &mut state.clipboard {
-        clipboard.set_text(text).map_err(|e| {
-            anyhow::anyhow!("couldn't store value to clipboard: {e}")
-        })?;
+    let mut guard = state.lock().await;
+    let Some(clipboard) = &mut guard.clipboard else {
+        return Err(anyhow::anyhow!(
+            "no clipboard available (the agent was started outside a \
+             graphical session)"
+        ));
+    };
+    clipboard.set_text(text).map_err(|e| {
+        anyhow::anyhow!("couldn't store value to clipboard: {e}")
+    })?;
+
+    if let Some(pending) = guard.clipboard_clear.take() {
+        pending.abort();
     }
+    let timeout = guard.clipboard_timeout;
+    if !timeout.is_zero() {
+        // keep only a hash, so the secret does not stay in memory
+        let copied: [u8; 32] = sha2::Sha256::digest(text).into();
+        let state = state.clone();
+        guard.clipboard_clear = Some(tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            let mut state = state.lock().await;
+            state.clipboard_clear = None;
+            if let Some(clipboard) = &mut state.clipboard {
+                // leave the clipboard alone if the user copied something else
+                let current = clipboard.get_text().unwrap_or_default();
+                let current: [u8; 32] = sha2::Sha256::digest(current).into();
+                if current == copied {
+                    if let Err(e) = clipboard.clear() {
+                        log::warn!("couldn't clear clipboard: {e}");
+                    }
+                }
+            }
+        }));
+    }
+    drop(guard);
 
     respond_ack(sock).await?;
 

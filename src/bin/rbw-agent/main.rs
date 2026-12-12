@@ -48,6 +48,12 @@ async fn tokio_main(
                     log::warn!("couldn't create clipboard context: {e}");
                 })
                 .ok(),
+            #[cfg(feature = "clipboard")]
+            clipboard_timeout: std::time::Duration::from_secs(
+                config.clipboard_timeout,
+            ),
+            #[cfg(feature = "clipboard")]
+            clipboard_clear: None,
         }));
 
     let agent =

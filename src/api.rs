@@ -661,7 +661,10 @@ struct CipherSshKey {
     private_key: Option<String>,
     #[serde(rename = "PublicKey", alias = "publicKey")]
     public_key: Option<String>,
-    #[serde(rename = "Fingerprint", alias = "keyFingerprint")]
+    #[serde(
+        rename(serialize = "keyFingerprint", deserialize = "Fingerprint"),
+        alias = "keyFingerprint"
+    )]
     fingerprint: Option<String>,
 }
 
@@ -747,29 +750,23 @@ struct SyncResPasswordHistory {
     password: Option<String>,
 }
 
+// the same body is accepted by both POST /ciphers and PUT /ciphers/{id}
 #[derive(serde::Serialize, Debug)]
-struct CiphersPostReq {
+struct CipherReq {
     #[serde(rename = "type")]
-    ty: u32, // XXX what are the valid types?
-    #[serde(rename = "folderId")]
-    folder_id: Option<String>,
-    name: String,
-    notes: Option<String>,
-    login: Option<CipherLogin>,
-    card: Option<CipherCard>,
-    identity: Option<CipherIdentity>,
-    #[serde(rename = "secureNote")]
-    secure_note: Option<CipherSecureNote>,
-}
-
-#[derive(serde::Serialize, Debug)]
-struct CiphersPutReq {
-    #[serde(rename = "type")]
-    ty: u32, // XXX what are the valid types?
+    ty: u32,
     #[serde(rename = "folderId")]
     folder_id: Option<String>,
     #[serde(rename = "organizationId")]
     organization_id: Option<String>,
+    // required by vaultwarden >= 1.35, the id of the user the data is
+    // encrypted for
+    #[serde(
+        rename = "encryptedFor",
+        skip_serializing_if = "Option::is_none"
+    )]
+    encrypted_for: Option<String>,
+    key: Option<String>,
     name: String,
     notes: Option<String>,
     login: Option<CipherLogin>,
@@ -778,16 +775,177 @@ struct CiphersPutReq {
     fields: Vec<CipherField>,
     #[serde(rename = "secureNote")]
     secure_note: Option<CipherSecureNote>,
+    #[serde(rename = "sshKey")]
+    ssh_key: Option<CipherSshKey>,
     #[serde(rename = "passwordHistory")]
-    password_history: Vec<CiphersPutReqHistory>,
+    password_history: Vec<CipherReqHistory>,
 }
 
 #[derive(serde::Serialize, Debug)]
-struct CiphersPutReqHistory {
+struct CipherReqHistory {
     #[serde(rename = "LastUsedDate")]
     last_used_date: String,
     #[serde(rename = "Password")]
     password: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cipher_req(
+    access_token: &str,
+    org_id: Option<&str>,
+    key: Option<&str>,
+    name: &str,
+    data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
+    notes: Option<&str>,
+    folder_id: Option<&str>,
+    history: &[crate::db::HistoryEntry],
+) -> CipherReq {
+    let mut req = CipherReq {
+        ty: match data {
+            crate::db::EntryData::Login { .. } => 1,
+            crate::db::EntryData::SecureNote => 2,
+            crate::db::EntryData::Card { .. } => 3,
+            crate::db::EntryData::Identity { .. } => 4,
+            crate::db::EntryData::SshKey { .. } => 5,
+        },
+        folder_id: folder_id.map(std::string::ToString::to_string),
+        organization_id: org_id.map(std::string::ToString::to_string),
+        encrypted_for: user_id_from_token(access_token),
+        key: key.map(std::string::ToString::to_string),
+        name: name.to_string(),
+        notes: notes.map(std::string::ToString::to_string),
+        login: None,
+        card: None,
+        identity: None,
+        fields: fields
+            .iter()
+            .map(|field| CipherField {
+                ty: field.ty,
+                name: field.name.clone(),
+                value: field.value.clone(),
+                linked_id: field.linked_id,
+            })
+            .collect(),
+        secure_note: None,
+        ssh_key: None,
+        password_history: history
+            .iter()
+            .map(|entry| CipherReqHistory {
+                last_used_date: entry.last_used_date.clone(),
+                password: entry.password.clone(),
+            })
+            .collect(),
+    };
+    match data {
+        crate::db::EntryData::Login {
+            username,
+            password,
+            totp,
+            uris,
+        } => {
+            let uris = if uris.is_empty() {
+                None
+            } else {
+                Some(
+                    uris.iter()
+                        .map(|s| CipherLoginUri {
+                            uri: Some(s.uri.clone()),
+                            match_type: s.match_type,
+                        })
+                        .collect(),
+                )
+            };
+            req.login = Some(CipherLogin {
+                username: username.clone(),
+                password: password.clone(),
+                totp: totp.clone(),
+                uris,
+            });
+        }
+        crate::db::EntryData::Card {
+            cardholder_name,
+            number,
+            brand,
+            exp_month,
+            exp_year,
+            code,
+        } => {
+            req.card = Some(CipherCard {
+                cardholder_name: cardholder_name.clone(),
+                number: number.clone(),
+                brand: brand.clone(),
+                exp_month: exp_month.clone(),
+                exp_year: exp_year.clone(),
+                code: code.clone(),
+            });
+        }
+        crate::db::EntryData::Identity {
+            title,
+            first_name,
+            middle_name,
+            last_name,
+            address1,
+            address2,
+            address3,
+            city,
+            state,
+            postal_code,
+            country,
+            phone,
+            email,
+            ssn,
+            license_number,
+            passport_number,
+            username,
+        } => {
+            req.identity = Some(CipherIdentity {
+                title: title.clone(),
+                first_name: first_name.clone(),
+                middle_name: middle_name.clone(),
+                last_name: last_name.clone(),
+                address1: address1.clone(),
+                address2: address2.clone(),
+                address3: address3.clone(),
+                city: city.clone(),
+                state: state.clone(),
+                postal_code: postal_code.clone(),
+                country: country.clone(),
+                phone: phone.clone(),
+                email: email.clone(),
+                ssn: ssn.clone(),
+                license_number: license_number.clone(),
+                passport_number: passport_number.clone(),
+                username: username.clone(),
+            });
+        }
+        crate::db::EntryData::SecureNote => {
+            req.secure_note = Some(CipherSecureNote {});
+        }
+        crate::db::EntryData::SshKey {
+            private_key,
+            public_key,
+            fingerprint,
+        } => {
+            req.ssh_key = Some(CipherSshKey {
+                private_key: private_key.clone(),
+                public_key: public_key.clone(),
+                fingerprint: fingerprint.clone(),
+            });
+        }
+    }
+    req
+}
+
+// the access token is a JWT whose `sub` claim is the user id
+fn user_id_from_token(access_token: &str) -> Option<String> {
+    let payload = access_token.split('.').nth(1)?;
+    let payload = crate::base64::decode_url_safe_no_pad(payload).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    claims
+        .get("sub")?
+        .as_str()
+        .map(std::string::ToString::to_string)
 }
 
 #[derive(serde::Deserialize, Debug)]
@@ -1194,111 +1352,27 @@ impl Client {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &self,
         access_token: &str,
         name: &str,
         data: &crate::db::EntryData,
+        fields: &[crate::db::Field],
         notes: Option<&str>,
         folder_id: Option<&str>,
     ) -> Result<()> {
-        let mut req = CiphersPostReq {
-            ty: 1,
-            folder_id: folder_id.map(std::string::ToString::to_string),
-            name: name.to_string(),
-            notes: notes.map(std::string::ToString::to_string),
-            login: None,
-            card: None,
-            identity: None,
-            secure_note: None,
-        };
-        match data {
-            crate::db::EntryData::Login {
-                username,
-                password,
-                totp,
-                uris,
-            } => {
-                let uris = if uris.is_empty() {
-                    None
-                } else {
-                    Some(
-                        uris.iter()
-                            .map(|s| CipherLoginUri {
-                                uri: Some(s.uri.clone()),
-                                match_type: s.match_type,
-                            })
-                            .collect(),
-                    )
-                };
-                req.login = Some(CipherLogin {
-                    username: username.clone(),
-                    password: password.clone(),
-                    totp: totp.clone(),
-                    uris,
-                });
-            }
-            crate::db::EntryData::Card {
-                cardholder_name,
-                number,
-                brand,
-                exp_month,
-                exp_year,
-                code,
-            } => {
-                req.card = Some(CipherCard {
-                    cardholder_name: cardholder_name.clone(),
-                    number: number.clone(),
-                    brand: brand.clone(),
-                    exp_month: exp_month.clone(),
-                    exp_year: exp_year.clone(),
-                    code: code.clone(),
-                });
-            }
-            crate::db::EntryData::Identity {
-                title,
-                first_name,
-                middle_name,
-                last_name,
-                address1,
-                address2,
-                address3,
-                city,
-                state,
-                postal_code,
-                country,
-                phone,
-                email,
-                ssn,
-                license_number,
-                passport_number,
-                username,
-            } => {
-                req.identity = Some(CipherIdentity {
-                    title: title.clone(),
-                    first_name: first_name.clone(),
-                    middle_name: middle_name.clone(),
-                    last_name: last_name.clone(),
-                    address1: address1.clone(),
-                    address2: address2.clone(),
-                    address3: address3.clone(),
-                    city: city.clone(),
-                    state: state.clone(),
-                    postal_code: postal_code.clone(),
-                    country: country.clone(),
-                    phone: phone.clone(),
-                    email: email.clone(),
-                    ssn: ssn.clone(),
-                    license_number: license_number.clone(),
-                    passport_number: passport_number.clone(),
-                    username: username.clone(),
-                });
-            }
-            crate::db::EntryData::SecureNote => {
-                req.secure_note = Some(CipherSecureNote {});
-            }
-            crate::db::EntryData::SshKey { .. } => unreachable!(),
-        }
+        let req = cipher_req(
+            access_token,
+            None,
+            None,
+            name,
+            data,
+            fields,
+            notes,
+            folder_id,
+            &[],
+        );
         let client = reqwest::blocking::Client::new();
         let res = client
             .post(self.api_url("/ciphers"))
@@ -1317,11 +1391,13 @@ impl Client {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn edit(
         &self,
         access_token: &str,
         id: &str,
         org_id: Option<&str>,
+        key: Option<&str>,
         name: &str,
         data: &crate::db::EntryData,
         fields: &[crate::db::Field],
@@ -1329,126 +1405,17 @@ impl Client {
         folder_uuid: Option<&str>,
         history: &[crate::db::HistoryEntry],
     ) -> Result<()> {
-        let mut req = CiphersPutReq {
-            ty: match data {
-                crate::db::EntryData::Login { .. } => 1,
-                crate::db::EntryData::SecureNote => 2,
-                crate::db::EntryData::Card { .. } => 3,
-                crate::db::EntryData::Identity { .. } => 4,
-                crate::db::EntryData::SshKey { .. } => unreachable!(),
-            },
-            folder_id: folder_uuid.map(std::string::ToString::to_string),
-            organization_id: org_id.map(std::string::ToString::to_string),
-            name: name.to_string(),
-            notes: notes.map(std::string::ToString::to_string),
-            login: None,
-            card: None,
-            identity: None,
-            secure_note: None,
-            fields: fields
-                .iter()
-                .map(|field| CipherField {
-                    ty: field.ty,
-                    name: field.name.clone(),
-                    value: field.value.clone(),
-                    linked_id: field.linked_id,
-                })
-                .collect(),
-            password_history: history
-                .iter()
-                .map(|entry| CiphersPutReqHistory {
-                    last_used_date: entry.last_used_date.clone(),
-                    password: entry.password.clone(),
-                })
-                .collect(),
-        };
-        match data {
-            crate::db::EntryData::Login {
-                username,
-                password,
-                totp,
-                uris,
-            } => {
-                let uris = if uris.is_empty() {
-                    None
-                } else {
-                    Some(
-                        uris.iter()
-                            .map(|s| CipherLoginUri {
-                                uri: Some(s.uri.clone()),
-                                match_type: s.match_type,
-                            })
-                            .collect(),
-                    )
-                };
-                req.login = Some(CipherLogin {
-                    username: username.clone(),
-                    password: password.clone(),
-                    totp: totp.clone(),
-                    uris,
-                });
-            }
-            crate::db::EntryData::Card {
-                cardholder_name,
-                number,
-                brand,
-                exp_month,
-                exp_year,
-                code,
-            } => {
-                req.card = Some(CipherCard {
-                    cardholder_name: cardholder_name.clone(),
-                    number: number.clone(),
-                    brand: brand.clone(),
-                    exp_month: exp_month.clone(),
-                    exp_year: exp_year.clone(),
-                    code: code.clone(),
-                });
-            }
-            crate::db::EntryData::Identity {
-                title,
-                first_name,
-                middle_name,
-                last_name,
-                address1,
-                address2,
-                address3,
-                city,
-                state,
-                postal_code,
-                country,
-                phone,
-                email,
-                ssn,
-                license_number,
-                passport_number,
-                username,
-            } => {
-                req.identity = Some(CipherIdentity {
-                    title: title.clone(),
-                    first_name: first_name.clone(),
-                    middle_name: middle_name.clone(),
-                    last_name: last_name.clone(),
-                    address1: address1.clone(),
-                    address2: address2.clone(),
-                    address3: address3.clone(),
-                    city: city.clone(),
-                    state: state.clone(),
-                    postal_code: postal_code.clone(),
-                    country: country.clone(),
-                    phone: phone.clone(),
-                    email: email.clone(),
-                    ssn: ssn.clone(),
-                    license_number: license_number.clone(),
-                    passport_number: passport_number.clone(),
-                    username: username.clone(),
-                });
-            }
-            crate::db::EntryData::SecureNote => {
-                req.secure_note = Some(CipherSecureNote {});
-            }
-            crate::db::EntryData::SshKey { .. } => unreachable!(),
-        }
+        let req = cipher_req(
+            access_token,
+            org_id,
+            key,
+            name,
+            data,
+            fields,
+            notes,
+            folder_uuid,
+            history,
+        );
         let client = reqwest::blocking::Client::new();
         let res = client
             .put(self.api_url(&format!("/ciphers/{id}")))
@@ -1467,10 +1434,20 @@ impl Client {
         }
     }
 
-    pub fn remove(&self, access_token: &str, id: &str) -> Result<()> {
+    // trash moves the entry to the trash instead of deleting it for good
+    pub fn remove(
+        &self,
+        access_token: &str,
+        id: &str,
+        trash: bool,
+    ) -> Result<()> {
         let client = reqwest::blocking::Client::new();
-        let res = client
-            .delete(self.api_url(&format!("/ciphers/{id}")))
+        let req = if trash {
+            client.put(self.api_url(&format!("/ciphers/{id}/delete")))
+        } else {
+            client.delete(self.api_url(&format!("/ciphers/{id}")))
+        };
+        let res = req
             .header("Authorization", format!("Bearer {access_token}"))
             .send()
             .map_err(|source| Error::Reqwest { source })?;

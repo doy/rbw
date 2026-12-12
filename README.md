@@ -93,6 +93,10 @@ configuration options:
 * `sync_interval`: `rbw` will automatically sync the database from the server
   at an interval of this many seconds, while the agent is running. Setting
   this value to `0` disables this behavior. Defaults to `3600` (one hour).
+* `clipboard_timeout`: The number of seconds after which values copied to the
+  clipboard by `rbw` are cleared again, unless something else was copied in
+  the meantime. Setting this value to `0` disables this behavior. Defaults to
+  `30`.
 * `pinentry`: The
   [pinentry](https://www.gnupg.org/related_software/pinentry/index.html)
   executable to use. Defaults to `pinentry`.
@@ -130,10 +134,28 @@ flag will show the output as JSON. In addition to matching against the name,
 you can pass a UUID as the name to search for the entry with that id, or a
 URL to search for an entry with a matching website entry.
 
-Run `rbw tui` to browse entries interactively. Type to filter, `Enter` opens an
-entry, `Ctrl-y`, `Ctrl-b` and `Ctrl-t` copy the password, username and TOTP
-code of the selected entry, `Ctrl-r` syncs and `Esc` quits. In the entry view,
-`Enter` copies the selected field and `s` shows or hides secrets.
+### Terminal UI
+
+Run `rbw tui` for an interactive view of the vault. `F1` lists every key.
+
+* Type to filter; every word has to match the name, username, folder or a URI.
+  `Tab` moves to the folder list on the left.
+* `Enter` opens an entry. `Ctrl-y`, `Ctrl-b` and `Ctrl-t` copy the password,
+  username and TOTP code of the selected entry without opening it, `Ctrl-o`
+  opens its first URI in the browser.
+* In an entry, `Enter` copies the selected field, `s` shows secrets, `h` shows
+  the password history, `e` edits and `d` moves the entry to the trash. TOTP
+  codes refresh by themselves and show how many seconds they have left.
+* `Ctrl-a` creates a login, secure note, card, identity or SSH key. The form
+  edits every field, including the name, folder (created when it does not
+  exist yet), URIs and custom fields. `Ctrl-g` opens the password generator,
+  `Enter` on a multi-line field opens `$EDITOR`, `Ctrl-s` saves. A changed
+  password goes into the password history.
+* `Ctrl-r` syncs, `Ctrl-l` locks. When the agent locks itself the UI hides the
+  vault until it is unlocked again.
+
+Copied values are cleared from the clipboard after `clipboard_timeout` seconds
+(unless something else was copied in the meantime).
 
 *Note to users of the official Bitwarden server (at bitwarden.com)*: The
 official server has a tendency to detect command line traffic as bot traffic

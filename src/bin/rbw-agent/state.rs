@@ -26,6 +26,11 @@ pub struct State {
 
     #[cfg(feature = "clipboard")]
     pub clipboard: Option<arboard::Clipboard>,
+    #[cfg(feature = "clipboard")]
+    pub clipboard_timeout: std::time::Duration,
+    // pending task that clears the clipboard, at most one at a time
+    #[cfg(feature = "clipboard")]
+    pub clipboard_clear: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl State {

@@ -4,8 +4,22 @@
 
 ### Added
 
-* `rbw tui`, an interactive terminal UI for browsing and copying entries.
+* `rbw tui`, an interactive terminal UI: search, folders, copying, TOTP
+  codes, password history, a password generator, and creating, editing and
+  trashing entries of every type.
 * `lock_timeout` can be set to `0` to disable automatic locking.
+* `clipboard_timeout` (default `30` seconds, `0` disables) clears copied
+  values from the clipboard.
+
+### Fixed
+
+* `rbw add`, `rbw generate` and `rbw edit` failed with error 422 on
+  recent vaultwarden versions (seen on 1.37.5), which require `encryptedFor`.
+* `rbw edit` encrypted new values of entries that have an individual item key
+  with the account key and did not send the item key back. New values are now
+  encrypted with the item key, which is kept.
+* Copying to the clipboard reports an error when the agent has no clipboard,
+  instead of claiming success.
 
 ## [1.15.0] - 2025-12-31
 

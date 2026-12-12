@@ -112,21 +112,21 @@ pub fn unlock<S: std::hash::BuildHasher>(
 
     let protected_private_key =
         crate::cipherstring::CipherString::new(protected_private_key)?;
-    let private_key =
-        match protected_private_key.decrypt_locked_symmetric(&key) {
-            Ok(private_key) => crate::locked::PrivateKey::new(private_key),
-            Err(e) => return Err(e),
-        };
+    let private_key = {
+        let private_key =
+            protected_private_key.decrypt_locked_symmetric(&key)?;
+        crate::locked::PrivateKey::new(private_key)
+    };
 
     let mut org_keys = std::collections::HashMap::new();
     for (org_id, protected_org_key) in protected_org_keys {
         let protected_org_key =
             crate::cipherstring::CipherString::new(protected_org_key)?;
-        let org_key =
-            match protected_org_key.decrypt_locked_asymmetric(&private_key) {
-                Ok(org_key) => crate::locked::Keys::new(org_key),
-                Err(e) => return Err(e),
-            };
+        let org_key = {
+            let org_key =
+                protected_org_key.decrypt_locked_asymmetric(&private_key)?;
+            crate::locked::Keys::new(org_key)
+        };
         org_keys.insert(org_id.clone(), org_key);
     }
 
@@ -173,11 +173,12 @@ pub fn add(
     refresh_token: &str,
     name: &str,
     data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
     notes: Option<&str>,
     folder_id: Option<&str>,
 ) -> Result<(Option<String>, ())> {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        add_once(access_token, name, data, notes, folder_id)
+        add_once(access_token, name, data, fields, notes, folder_id)
     })
 }
 
@@ -185,11 +186,12 @@ fn add_once(
     access_token: &str,
     name: &str,
     data: &crate::db::EntryData,
+    fields: &[crate::db::Field],
     notes: Option<&str>,
     folder_id: Option<&str>,
 ) -> Result<()> {
     let (client, _) = api_client()?;
-    client.add(access_token, name, data, notes, folder_id)?;
+    client.add(access_token, name, data, fields, notes, folder_id)?;
     Ok(())
 }
 
@@ -198,6 +200,7 @@ pub fn edit(
     refresh_token: &str,
     id: &str,
     org_id: Option<&str>,
+    key: Option<&str>,
     name: &str,
     data: &crate::db::EntryData,
     fields: &[crate::db::Field],
@@ -210,6 +213,7 @@ pub fn edit(
             access_token,
             id,
             org_id,
+            key,
             name,
             data,
             fields,
@@ -224,6 +228,7 @@ fn edit_once(
     access_token: &str,
     id: &str,
     org_id: Option<&str>,
+    key: Option<&str>,
     name: &str,
     data: &crate::db::EntryData,
     fields: &[crate::db::Field],
@@ -236,6 +241,7 @@ fn edit_once(
         access_token,
         id,
         org_id,
+        key,
         name,
         data,
         fields,
@@ -250,15 +256,16 @@ pub fn remove(
     access_token: &str,
     refresh_token: &str,
     id: &str,
+    trash: bool,
 ) -> Result<(Option<String>, ())> {
     with_exchange_refresh_token(access_token, refresh_token, |access_token| {
-        remove_once(access_token, id)
+        remove_once(access_token, id, trash)
     })
 }
 
-fn remove_once(access_token: &str, id: &str) -> Result<()> {
+fn remove_once(access_token: &str, id: &str, trash: bool) -> Result<()> {
     let (client, _) = api_client()?;
-    client.remove(access_token, id)?;
+    client.remove(access_token, id, trash)?;
     Ok(())
 }
 
