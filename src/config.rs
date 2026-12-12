@@ -73,12 +73,8 @@ impl Config {
                 source,
                 file: file.clone(),
             })?;
-        let mut slf: Self = serde_json::from_str(&json)
+        let slf: Self = serde_json::from_str(&json)
             .map_err(|source| Error::LoadConfigJson { source, file })?;
-        if slf.lock_timeout == 0 {
-            log::warn!("lock_timeout must be greater than 0");
-            slf.lock_timeout = default_lock_timeout();
-        }
         Ok(slf)
     }
 
@@ -98,12 +94,8 @@ impl Config {
                 file: file.clone(),
             }
         })?;
-        let mut slf: Self = serde_json::from_str(&json)
+        let slf: Self = serde_json::from_str(&json)
             .map_err(|source| Error::LoadConfigJson { source, file })?;
-        if slf.lock_timeout == 0 {
-            log::warn!("lock_timeout must be greater than 0");
-            slf.lock_timeout = default_lock_timeout();
-        }
         Ok(slf)
     }
 

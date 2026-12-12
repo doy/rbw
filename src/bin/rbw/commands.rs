@@ -1,5 +1,7 @@
 use std::{fmt::Write as _, io::Write as _, os::unix::ffi::OsStrExt as _};
 
+pub mod tui;
+
 use anyhow::Context as _;
 
 // The default number of seconds the generated TOTP
@@ -1256,11 +1258,7 @@ pub fn config_set(key: &str, value: &str) -> anyhow::Result<()> {
             let timeout = value
                 .parse()
                 .context("failed to parse value for lock_timeout")?;
-            if timeout == 0 {
-                log::error!("lock_timeout must be greater than 0");
-            } else {
-                config.lock_timeout = timeout;
-            }
+            config.lock_timeout = timeout;
         }
         "sync_interval" => {
             let interval = value

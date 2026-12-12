@@ -88,8 +88,8 @@ configuration options:
   If unset, will use the `/notifications` path on the configured `base_url`,
   or `https://notifications.bitwarden.com/` if no `base_url` is set.
 * `lock_timeout`: The number of seconds to keep the master keys in memory for
-  before requiring the password to be entered again. Defaults to `3600` (one
-  hour).
+  before requiring the password to be entered again. Setting this value to `0`
+  disables automatic locking. Defaults to `3600` (one hour).
 * `sync_interval`: `rbw` will automatically sync the database from the server
   at an interval of this many seconds, while the agent is running. Setting
   this value to `0` disables this behavior. Defaults to `3600` (one hour).
@@ -129,6 +129,11 @@ or the note associated, you can use the flag `--full`. You can also use the flag
 flag will show the output as JSON. In addition to matching against the name,
 you can pass a UUID as the name to search for the entry with that id, or a
 URL to search for an entry with a matching website entry.
+
+Run `rbw tui` to browse entries interactively. Type to filter, `Enter` opens an
+entry, `Ctrl-y`, `Ctrl-b` and `Ctrl-t` copy the password, username and TOTP
+code of the selected entry, `Ctrl-r` syncs and `Esc` quits. In the entry view,
+`Enter` copies the selected field and `s` shows or hides secrets.
 
 *Note to users of the official Bitwarden server (at bitwarden.com)*: The
 official server has a tendency to detect command line traffic as bot traffic

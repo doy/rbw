@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+* `rbw tui`, an interactive terminal UI for browsing and copying entries.
+* `lock_timeout` can be set to `0` to disable automatic locking.
+
 ## [1.15.0] - 2025-12-31
 
 ## Added

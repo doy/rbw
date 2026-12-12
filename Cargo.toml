@@ -87,6 +87,7 @@ zeroize = "1.8.2"
 arboard = { version = "3.6.1", default-features = false, features = [
     "wayland-data-control",
 ], optional = true }
+ratatui = "0.29.0"
 
 [features]
 default = ["clipboard"]

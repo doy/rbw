@@ -40,6 +40,10 @@ impl State {
     }
 
     pub fn set_timeout(&self) {
+        // lock_timeout = 0 means never lock automatically
+        if self.timeout_duration.is_zero() {
+            return;
+        }
         self.timeout.set(self.timeout_duration);
     }
 

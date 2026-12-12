@@ -51,6 +51,9 @@ enum Opt {
     #[command(about = "Update the local copy of the Bitwarden database")]
     Sync,
 
+    #[command(about = "Browse entries interactively in a terminal UI")]
+    Tui,
+
     #[command(
         about = "List all entries in the local Bitwarden database",
         visible_alias = "ls"
@@ -250,6 +253,7 @@ impl Opt {
             Self::Unlock => "unlock".to_string(),
             Self::Unlocked => "unlocked".to_string(),
             Self::Sync => "sync".to_string(),
+            Self::Tui => "tui".to_string(),
             Self::List { .. } => "list".to_string(),
             Self::Get { .. } => "get".to_string(),
             Self::Search { .. } => "search".to_string(),
@@ -337,6 +341,7 @@ fn main() {
         Opt::Unlock => commands::unlock(),
         Opt::Unlocked => commands::unlocked(),
         Opt::Sync => commands::sync(),
+        Opt::Tui => commands::tui::run(),
         Opt::List { fields, raw } => commands::list(&fields, raw),
         Opt::Get {
             find_args,
