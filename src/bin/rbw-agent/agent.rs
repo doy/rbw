@@ -103,10 +103,8 @@ impl Agent {
                     self.state.lock().await.clear();
                 }
                 Event::Logout => {
-                    // the server ended this session, for example after a
-                    // password change, so a remembered key is stale too
                     self.state.lock().await.clear();
-                    crate::actions::forget_key().await;
+                    tokio::spawn(crate::actions::logged_out());
                 }
                 Event::Sync(()) => {
                     crate::actions::request_sync(self.state.clone());

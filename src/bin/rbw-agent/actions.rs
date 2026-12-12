@@ -1023,6 +1023,21 @@ async fn config_email() -> anyhow::Result<String> {
     )
 }
 
+// the server ended this session (password change, deauthorized sessions):
+// its tokens and a remembered key are dead, so the next command logs in again
+pub async fn logged_out() {
+    forget_key().await;
+    let _guard = SYNC_LOCK.lock().await;
+    let Ok(mut db) = load_db().await else {
+        return;
+    };
+    db.access_token = None;
+    db.refresh_token = None;
+    if let Err(e) = save_db(&db).await {
+        eprintln!("couldn't drop the session tokens: {e:#}");
+    }
+}
+
 async fn load_db() -> anyhow::Result<rbw::db::Db> {
     let config = rbw::config::Config::load_async().await?;
     if let Some(email) = &config.email {

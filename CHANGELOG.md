@@ -30,6 +30,9 @@
   servers, pings the server, reconnects after a dropped or silent
   connection (with backoff), and merges bursts of changes into one sync.
   A stuck sync gives up after two minutes instead of blocking the agent.
+* When the server ends the session (for example after the master password is
+  changed elsewhere), the agent locks and drops the session, so the next
+  command logs in again instead of failing to sync until `rbw purge`.
 * The local database is written atomically, so other `rbw` processes never
   read a half-written file. `rbw tui` reloads it when it changes.
 * Copying to the clipboard reports an error when the agent has no clipboard,
