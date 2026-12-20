@@ -1,21 +1,14 @@
-// Client for the Bitwarden desktop app's browser-integration IPC interface.
-// This is the same protocol the official browser extension uses for "unlock
-// with biometrics": we ask the desktop app to unlock the account, it shows
-// the OS biometric prompt, and on success it hands back the account's user
-// key.
-//
-// Upstream calls this message format "legacy" (see LegacyMessageWrapper in
-// apps/desktop/src/models/native-messaging in bitwarden/clients), but it is
-// the protocol the current browser extension speaks. The message shapes,
-// validation, and timeouts here mirror the extension's implementation in
-// apps/browser/src/background/nativeMessaging.background.ts.
-//
-// The protocol is internal to Bitwarden and can change between desktop app
-// releases.
+// Bitwarden Desktop handles the OS biometric prompt and returns the account
+// key on approval. Desktop 2026.11.1 removed the legacy JSON protocol; use
+// SDK IPC first and try legacy only if Desktop doesn't answer its handshake.
 
 use anyhow::Context as _;
 use serde::Deserialize as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+mod sdk;
+
+const CLI_ANNOUNCEMENT: &[u8] = br#"{"clientType":"cli"}"#;
 
 // the desktop app frames its ipc messages with a 4-byte native-endian
 // length prefix (tokio's LengthDelimitedCodec configured as native_endian,
@@ -230,6 +223,19 @@ struct UnlockResponse {
 enum UnlockError {
     Refused(String),
     Channel(anyhow::Error),
+    TimedOut,
+}
+
+impl From<UnlockError> for anyhow::Error {
+    fn from(error: UnlockError) -> Self {
+        match error {
+            UnlockError::Refused(message) => anyhow::anyhow!(message),
+            UnlockError::Channel(error) => error,
+            UnlockError::TimedOut => {
+                anyhow::anyhow!("timed out waiting for biometric unlock")
+            }
+        }
+    }
 }
 
 // an established encrypted channel to the desktop app. the browser
@@ -244,21 +250,86 @@ pub struct Channel<S> {
     next_message_id: u32,
 }
 
-pub type DesktopChannel = Channel<tokio::net::UnixStream>;
+pub enum DesktopChannel {
+    Sdk(sdk::Channel),
+    Legacy(Channel<tokio::net::UnixStream>),
+}
+
+impl DesktopChannel {
+    fn user_id(&self) -> &str {
+        match self {
+            Self::Sdk(channel) => &channel.user_id,
+            Self::Legacy(channel) => &channel.user_id,
+        }
+    }
+
+    async fn unlock(
+        self,
+    ) -> (Result<rbw::locked::Keys, UnlockError>, Option<Self>) {
+        let mut channel = match self {
+            Self::Sdk(channel) => return (channel.unlock().await, None),
+            Self::Legacy(channel) => channel,
+        };
+        let Ok(result) =
+            tokio::time::timeout(NO_RESPONSE_TIMEOUT, channel.unlock()).await
+        else {
+            return (Err(UnlockError::TimedOut), None);
+        };
+        let cached = (!matches!(result, Err(UnlockError::Channel(_))))
+            .then_some(Self::Legacy(channel));
+        (result, cached)
+    }
+}
 
 // establish a channel to the locally running desktop app, with the
 // encryption handshake already done
 pub async fn connect_channel(
     access_token: &str,
 ) -> anyhow::Result<DesktopChannel> {
+    connect_channel_at(access_token, &candidate_socket_paths()).await
+}
+
+async fn connect_channel_at(
+    access_token: &str,
+    socket_paths: &[std::path::PathBuf],
+) -> anyhow::Result<DesktopChannel> {
+    use std::io::{Error, ErrorKind};
+
     let user_id = user_id_from_access_token(access_token)?;
-    let stream = connect().await?;
+    let stream = connect(socket_paths).await?;
+    match tokio::time::timeout(
+        sdk::HANDSHAKE_TIMEOUT,
+        sdk::Channel::handshake(stream, user_id.clone()),
+    )
+    .await
+    {
+        Ok(Ok(channel)) => return Ok(DesktopChannel::Sdk(channel)),
+        Ok(Err(error))
+            if !matches!(
+                error.downcast_ref::<Error>().map(Error::kind),
+                Some(
+                    ErrorKind::UnexpectedEof
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::BrokenPipe
+                )
+            ) =>
+        {
+            return Err(error)
+                .context("failed to establish Bitwarden Desktop SDK IPC");
+        }
+        _ => {}
+    }
+    log::debug!(
+        "Bitwarden Desktop did not answer SDK IPC; trying legacy IPC"
+    );
+
     tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        Channel::handshake(stream, user_id),
+        Channel::handshake(connect(socket_paths).await?, user_id),
     )
     .await
     .context("timed out establishing channel to bitwarden desktop app")?
+    .map(DesktopChannel::Legacy)
 }
 
 // unlock via the desktop app, reusing a previously established channel when
@@ -274,48 +345,27 @@ pub async fn unlock_user_key(
         Err(e) => return (Err(e), None),
     };
 
-    if let Some(mut channel) = cached {
-        if channel.user_id == user_id {
-            match tokio::time::timeout(NO_RESPONSE_TIMEOUT, channel.unlock())
-                .await
-            {
-                Ok(Ok(keys)) => return (Ok(keys), Some(channel)),
-                Ok(Err(UnlockError::Refused(msg))) => {
-                    return (Err(anyhow::anyhow!(msg)), Some(channel));
-                }
-                Ok(Err(UnlockError::Channel(e))) => {
-                    log::debug!(
-                        "cached bitwarden desktop app channel failed \
-                         ({e:#}), reconnecting"
-                    );
-                }
-                Err(_) => {
-                    return (
-                        Err(anyhow::anyhow!(
-                            "timed out waiting for biometric unlock"
-                        )),
-                        None,
-                    );
-                }
+    if let Some(channel) =
+        cached.filter(|channel| channel.user_id() == user_id)
+    {
+        let (result, channel) = channel.unlock().await;
+        match result {
+            Err(UnlockError::Channel(e)) => {
+                log::debug!(
+                    "cached bitwarden desktop app channel failed \
+                     ({e:#}), reconnecting"
+                );
             }
+            result => return (result.map_err(Into::into), channel),
         }
     }
 
-    let mut channel = match connect_channel(access_token).await {
+    let channel = match connect_channel(access_token).await {
         Ok(channel) => channel,
         Err(e) => return (Err(e), None),
     };
-    match tokio::time::timeout(NO_RESPONSE_TIMEOUT, channel.unlock()).await {
-        Ok(Ok(keys)) => (Ok(keys), Some(channel)),
-        Ok(Err(UnlockError::Refused(msg))) => {
-            (Err(anyhow::anyhow!(msg)), Some(channel))
-        }
-        Ok(Err(UnlockError::Channel(e))) => (Err(e), None),
-        Err(_) => (
-            Err(anyhow::anyhow!("timed out waiting for biometric unlock")),
-            None,
-        ),
-    }
+    let (result, channel) = channel.unlock().await;
+    (result.map_err(Into::into), channel)
 }
 
 fn candidate_socket_paths() -> Vec<std::path::PathBuf> {
@@ -350,9 +400,11 @@ fn candidate_socket_paths() -> Vec<std::path::PathBuf> {
     paths
 }
 
-async fn connect() -> anyhow::Result<tokio::net::UnixStream> {
-    for path in candidate_socket_paths() {
-        if let Ok(stream) = tokio::net::UnixStream::connect(&path).await {
+async fn connect(
+    socket_paths: &[std::path::PathBuf],
+) -> anyhow::Result<tokio::net::UnixStream> {
+    for path in socket_paths {
+        if let Ok(stream) = tokio::net::UnixStream::connect(path).await {
             log::debug!(
                 "connected to bitwarden desktop app at {}",
                 path.display()
@@ -380,7 +432,7 @@ where
         use rsa::pkcs8::EncodePublicKey as _;
         use zeroize::Zeroize as _;
 
-        write_frame(&mut stream, br#"{"clientType":"cli"}"#).await?;
+        write_frame(&mut stream, CLI_ANNOUNCEMENT).await?;
 
         let mut rng = rand_8::rngs::OsRng;
         let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048)
@@ -586,24 +638,29 @@ where
                     response.response
                 )));
             };
-            let user_key = rbw::base64::decode(&user_key_b64);
+            let user_key = decode_user_key(&user_key_b64);
             user_key_b64.zeroize();
-            let mut user_key = user_key.map_err(|e| {
-                UnlockError::Refused(format!("invalid user key: {e}"))
-            })?;
-            if user_key.len() != 64 {
-                let len = user_key.len();
-                user_key.zeroize();
-                return Err(UnlockError::Refused(format!(
-                    "unexpected user key length {len}"
-                )));
-            }
-            let mut key = rbw::locked::Vec::new();
-            key.extend(user_key.iter().copied());
-            user_key.zeroize();
-            return Ok(rbw::locked::Keys::new(key));
+            return user_key;
         }
     }
+}
+
+fn decode_user_key(encoded: &str) -> Result<rbw::locked::Keys, UnlockError> {
+    use zeroize::Zeroizing;
+
+    let user_key =
+        Zeroizing::new(rbw::base64::decode(encoded).map_err(|e| {
+            UnlockError::Refused(format!("invalid user key: {e}"))
+        })?);
+    if user_key.len() != 64 {
+        return Err(UnlockError::Refused(format!(
+            "unexpected user key length {}",
+            user_key.len(),
+        )));
+    }
+    let mut key = rbw::locked::Vec::new();
+    key.extend(user_key.iter().copied());
+    Ok(rbw::locked::Keys::new(key))
 }
 
 #[cfg(test)]
@@ -803,6 +860,55 @@ mod tests {
         assert_eq!(keys.enc_key(), &expected[..32]);
         assert_eq!(keys.mac_key(), &expected[32..]);
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_legacy_when_sdk_handshake_is_unanswered() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.bw");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let desktop = tokio::spawn(async move {
+            let (mut probe, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                super::read_frame(&mut probe).await.unwrap(),
+                br#"{"clientType":"cli"}"#,
+            );
+            let sdk_frame = super::read_frame(&mut probe).await.unwrap();
+            let sdk_message: serde_json::Value =
+                serde_json::from_slice(&sdk_frame).unwrap();
+            assert_eq!(sdk_message["type"], "bitwarden-ipc-message");
+
+            let (mut legacy, _) = listener.accept().await.unwrap();
+            drop(probe);
+            let (keys, app_id) = mock_handshake(&mut legacy).await;
+            let message_id =
+                mock_read_unlock_request(&mut legacy, &keys).await;
+            mock_send_encrypted(
+                &mut legacy,
+                &keys,
+                &app_id,
+                &serde_json::json!({
+                    "command": "unlockWithBiometricsForUser",
+                    "messageId": message_id,
+                    "timestamp": now(),
+                    "userKeyB64": rbw::base64::encode([42; 64]),
+                }),
+            )
+            .await;
+        });
+
+        let token = format!(
+            "x.{}.y",
+            rbw::base64::encode_url_safe_no_pad(br#"{"sub":"some-user"}"#)
+        );
+        let channel =
+            super::connect_channel_at(&token, &[socket]).await.unwrap();
+        let (keys, cached) = channel.unlock().await;
+        let keys = keys.unwrap();
+        assert_eq!(keys.enc_key(), &[42; 32]);
+        assert_eq!(keys.mac_key(), &[42; 32]);
+        assert!(matches!(cached, Some(super::DesktopChannel::Legacy(_))));
+        desktop.await.unwrap();
     }
 
     #[tokio::test]
