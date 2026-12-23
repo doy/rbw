@@ -51,7 +51,7 @@ region = "3.0.2"
 reqwest = { version = "0.12.28", default-features = false, features = [
     "blocking",
     "json",
-    "rustls-tls-native-roots",
+    "rustls-tls-native-roots-no-provider",
 ] }
 rmpv = "1.3.0"
 rsa = "0.9.9"
@@ -63,6 +63,11 @@ rustix = { version = "1.1.3", features = [
 serde_json = "1.0.147"
 serde_path_to_error = "0.1.20"
 serde_repr = "0.1.20"
+rustls = { version = "0.23.35", default-features = false, features = [
+    "std",
+    "tls12",
+    "prefer-post-quantum",
+] }
 serde = { version = "1.0.228", features = ["derive"] }
 sha1 = "0.10.6"
 sha2 = "0.10.9"
