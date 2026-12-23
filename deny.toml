@@ -16,6 +16,20 @@ ignore = [
     # this is only a warning about being unmaintained, the only known
     # undefined behavior is in a function we don't use
     "RUSTSEC-2025-0069",
+    # quick-xml is only used by wayland-scanner at build time, to parse the
+    # wayland protocol files that ship with it. fixed in quick-xml 0.41,
+    # waiting on wayland-scanner to update
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+    # crypto-bigint 0.5 comes in through elliptic-curve (ssh-key). fixed in
+    # 0.7, which needs the next elliptic-curve major release
+    "RUSTSEC-2026-0387",
+    # humantime is unmaintained, with no replacement release yet
+    "RUSTSEC-2026-0542",
+    # only affects the avx512 backend, which curve25519-dalek 4.1 only uses
+    # when built with a nightly compiler. fixed in curve25519-dalek 5,
+    # waiting on ed25519-dalek (ssh-key)
+    "RUSTSEC-2026-0620",
 ]
 
 [bans]
@@ -43,6 +57,8 @@ skip = [
     { name = "rand_chacha", version = "0.9.0" },
     { name = "getrandom", version = "0.2.16" },
     { name = "getrandom", version = "0.3.4" },
+    # tokio-macros moved to syn 3, the rest of the ecosystem is still on syn 2
+    { name = "syn", version = "2.0.111" },
 ]
 
 [licenses]
