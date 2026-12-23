@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+## Changed
+
+* TLS connections now use the `aws-lc-rs` rustls crypto provider instead of
+  `ring`. This adds the hybrid post-quantum key exchange `X25519MLKEM768`,
+  so servers that require it (and answer classical-only clients with a
+  `HandshakeFailure` alert) now work. It is offered next to the classical
+  groups, so other servers are unaffected.
+
 ## [1.15.0] - 2025-12-31
 
 ## Added

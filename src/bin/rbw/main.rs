@@ -308,6 +308,8 @@ impl Config {
 }
 
 fn main() {
+    rbw::tls::install_default_crypto_provider();
+
     let opt = Opt::parse();
 
     env_logger::Builder::from_env(
