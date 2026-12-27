@@ -188,11 +188,13 @@ fn wait_for_exit(pid: rustix::process::Pid) {
 }
 
 fn get_environment() -> rbw::protocol::Environment {
-    let tty = std::env::var_os("RBW_TTY").or_else(|| {
-        rustix::termios::ttyname(std::io::stdin(), vec![])
-            .ok()
-            .map(|p| std::ffi::OsString::from_vec(p.as_bytes().to_vec()))
-    });
+    static ENVIRONMENT: std::sync::OnceLock<rbw::protocol::Environment> =
+        std::sync::OnceLock::new();
+    ENVIRONMENT.get_or_init(collect_environment).clone()
+}
+
+fn collect_environment() -> rbw::protocol::Environment {
+    let tty = std::env::var_os("RBW_TTY").or_else(tty_name);
 
     let env_vars = std::env::vars_os()
         .filter(|(var_name, _)| {
@@ -200,4 +202,57 @@ fn get_environment() -> rbw::protocol::Environment {
         })
         .collect();
     rbw::protocol::Environment::new(tty, env_vars)
+}
+
+fn tty_name() -> Option<std::ffi::OsString> {
+    // On macOS, `ttyname_r` finds a tty by scanning every entry in `/dev`.
+    // Vault commands issue one agent request per decrypted field, so that
+    // scan would otherwise run thousands of times on a large database.
+    #[cfg(target_os = "macos")]
+    {
+        let stdin = std::io::stdin();
+        if !rustix::termios::isatty(&stdin) {
+            return None;
+        }
+        if let Some(tty) = macos_tty_name(&stdin) {
+            return Some(tty);
+        }
+    }
+
+    posix_tty_name()
+}
+
+fn posix_tty_name() -> Option<std::ffi::OsString> {
+    rustix::termios::ttyname(std::io::stdin(), vec![])
+        .ok()
+        .map(|p| std::ffi::OsString::from_vec(p.as_bytes().to_vec()))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_tty_name(stdin: &std::io::Stdin) -> Option<std::ffi::OsString> {
+    use std::os::fd::AsRawFd as _;
+
+    let path_max = usize::try_from(libc::PATH_MAX).unwrap_or(1024);
+    let mut buf = vec![0; path_max];
+    // SAFETY: `F_GETPATH` writes a NUL-terminated path into a buffer of
+    // length `PATH_MAX`. The last byte is forced to NUL in case the kernel
+    // fills the buffer completely.
+    let rc = unsafe {
+        libc::fcntl(
+            stdin.as_raw_fd(),
+            libc::F_GETPATH,
+            buf.as_mut_ptr().cast::<libc::c_char>(),
+        )
+    };
+    if rc == -1 {
+        return None;
+    }
+    buf[path_max - 1] = 0;
+
+    let path = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr().cast()) };
+    if path.to_bytes().is_empty() {
+        None
+    } else {
+        Some(std::ffi::OsString::from_vec(path.to_bytes().to_vec()))
+    }
 }
