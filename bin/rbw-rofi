@@ -2,4 +2,14 @@
 set -eu
 set -o pipefail
 
-rbw ls --fields folder,name,user | sed 's/\t/\//g' | sort | rofi -dmenu | sed 's/^[^\/]*\///' | sed 's/\// /' | xargs -r rbw get | xclip -l 1
+entries=$(rbw ls --fields folder,name,user | sort)
+index=$(tr '\t' '/' <<< "$entries" | rofi -dmenu -no-custom -format i)
+
+mapfile -t lines <<< "$entries"
+entry="${lines[index]}"
+folder="${entry%%$'\t'*}"
+entry="${entry#*$'\t'}"
+name="${entry%%$'\t'*}"
+user="${entry#*$'\t'}"
+
+rbw get ${folder:+"--folder=$folder"} -- "$name" ${user:+"$user"} | xclip -l 1
