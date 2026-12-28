@@ -2707,7 +2707,7 @@ pub fn load_db() -> anyhow::Result<frbw::db::Db> {
     )
 }
 
-fn save_db(db: &frbw::db::Db) -> anyhow::Result<()> {
+pub fn save_db(db: &frbw::db::Db) -> anyhow::Result<()> {
     let config = frbw::config::Config::load()?;
     config.email.as_ref().map_or_else(
         || Err(anyhow::anyhow!("failed to find email address in config")),

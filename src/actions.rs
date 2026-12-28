@@ -183,6 +183,27 @@ pub fn add_sealed(
     })
 }
 
+/// All item strings here are already encrypted by the agent.
+pub fn add_secure_note(
+    access_token: &str,
+    refresh_token: &str,
+    user_id: &str,
+    name: &str,
+    notes: &str,
+    field: &str,
+    value: &str,
+) -> Result<(Option<RefreshedTokens>, Result<()>)> {
+    let (client, _) = api_client()?;
+    let body = serde_json::json!({
+        "type": 2, "secureNote": {"type": 0}, "encryptedFor": user_id,
+        "name": name, "notes": notes, "favorite": false, "reprompt": 0,
+        "fields": [{"type": crate::api::FieldType::Hidden, "name": field, "value": value}],
+    });
+    with_exchange_refresh_token(access_token, refresh_token, |token| {
+        client.post_cipher(token, &body)
+    })
+}
+
 pub fn add(
     access_token: &str,
     refresh_token: &str,

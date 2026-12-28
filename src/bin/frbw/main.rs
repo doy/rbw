@@ -5,6 +5,7 @@ use clap::{CommandFactory as _, Parser as _};
 
 mod actions;
 mod commands;
+mod provider;
 mod sock;
 #[cfg(feature = "tui")]
 mod tui;
@@ -24,6 +25,9 @@ struct FindArgs {
 #[derive(Debug, clap::Parser)]
 #[command(version, about = "Unofficial Bitwarden CLI")]
 enum Opt {
+    /// Serve `SecretSpec` requests on private stdin/stdout using an unlocked agent.
+    Provider,
+
     #[command(about = "Get or set configuration options")]
     Config {
         #[command(subcommand)]
@@ -257,6 +261,7 @@ impl Opt {
             Self::Config { config } => {
                 format!("config {}", config.subcommand_name())
             }
+            Self::Provider => "provider".to_string(),
             Self::Register => "register".to_string(),
             Self::Login => "login".to_string(),
             Self::Unlock => "unlock".to_string(),
@@ -323,6 +328,10 @@ impl Config {
 
 fn main() {
     let opt = Opt::parse();
+    if matches!(opt, Opt::Provider) {
+        provider::serve();
+        return;
+    }
 
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("info"),
@@ -346,6 +355,7 @@ fn main() {
             Config::Set { key, value } => commands::config_set(&key, &value),
             Config::Unset { key } => commands::config_unset(&key),
         },
+        Opt::Provider => unreachable!(),
         Opt::Register => commands::register(),
         Opt::Login => commands::login(),
         Opt::Unlock => commands::unlock(),

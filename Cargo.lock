@@ -1097,6 +1097,7 @@ dependencies = [
  "arboard",
  "argon2",
  "arrayvec",
+ "async-trait",
  "axum",
  "base32",
  "base64",
@@ -1133,6 +1134,7 @@ dependencies = [
  "rmpv",
  "rsa 0.9.9",
  "rustix",
+ "secretspec-ipc",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -2959,6 +2961,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "secretspec-ipc"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5b9989b8ab6839adfcf5910a6cb193f9e6097a9de4e8507ebec555caaca967d"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "zeroize",
+]
+
+[[package]]
 name = "security-framework"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3594,6 +3611,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]

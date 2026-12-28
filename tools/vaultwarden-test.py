@@ -258,6 +258,104 @@ def mixed_vault(url, home, vault, cli):
             local_cache.unlink(missing_ok=True)
 
 
+def provider_test(url, home, vault, cli, env):
+    import shutil
+    import sys
+    root = Path(home)
+    exe = Path(shutil.which('frbw', path=env['PATH'])).resolve()
+    base = root / 'Library/Application Support/SecretSpec' if sys.platform == 'darwin' else root / 'secretspec'
+    claims = base / 'providers.d'
+    claims.mkdir(parents=True)
+    (claims / 'frbw.secretspec.json').write_text(json.dumps({
+        'executable': str(exe), 'environment': ['FRBW_PROFILE']}))
+    manifest = root / 'secretspec.toml'
+    manifest.write_text(f'''[project]
+name = "fixture"
+revision = "1.0"
+[providers]
+operator_secret_store = "frbw://?server={url}&type=securenote"
+[profiles.box]
+TOKEN = {{ description = "Synthetic", providers = ["operator_secret_store"] }}
+[profiles.default]
+TOKEN = {{ description = "Synthetic", providers = ["operator_secret_store"] }}
+''')
+    def ss(operation, profile='box', value=None, fails=False, key='TOKEN'):
+        cmd = ['secretspec', operation, '--profile', profile, '--provider', 'operator_secret_store', key]
+        if value is not None:
+            cmd += ['--from-file', '-']
+        result = subprocess.run(cmd, cwd=root, env=env, input=value or b'', capture_output=True, timeout=30)
+        assert (result.returncode != 0) == fails, (operation, profile, result.returncode)
+        if value is not None:
+            assert value not in result.stdout + result.stderr
+        return result.stdout.rstrip(b'\n')
+
+    db = json.loads(next(root.rglob('*:' + EMAIL + '.json')).read_text())
+    def api(path, body=None):
+        req = urllib.request.Request(url + '/api/ciphers' + path,
+                                     json.dumps(body).encode() if body else None,
+                                     {'Authorization': 'Bearer ' + db['access_token'],
+                                      'Content-Type': 'application/json'})
+        return json.load(urllib.request.urlopen(req, timeout=15))
+
+    title = 'secretspec/fixture/box/TOKEN'
+    key = os.urandom(64)
+    def enc(data):
+        return encrypt(key, data)
+    def note(**overrides):
+        body = dict(type=2, key=encrypt(vault, key), encryptedFor=db['user_id'],
+                    name=enc(title.encode()), favorite=True, reprompt=0, notes=enc(b'preserve me'),
+                    secureNote={'type': 0}, fields=[{'type': 0, 'name': enc(b'other'), 'value': enc(b'metadata')},
+                                                   {'type': 1, 'name': enc(b'value'), 'value': enc(b'first')}])
+        return api('', dict(body, **overrides))
+
+    existing = note()
+    cli('sync')
+    assert ss('get') == b'first'
+    ss('set', value=b'second')
+    assert ss('get') == b'second'
+    updated = api('/' + existing['id'])
+    for prop in ['notes', 'favorite', 'key', 'name']:
+        assert existing[prop] == updated[prop], prop
+    before, after = existing['fields'][0], updated['fields'][0]
+    # Vaultwarden may return an absent linkedId as null after a PUT.
+    assert all(before.get(k) == after.get(k) for k in set(before) | set(after))
+    assert cli('get', '--no-prompt', '--field', 'value', title) == 'second'
+    print('Existing secure note rotation and metadata passed')
+    ss('set', 'default', b'new\nvalue')
+    assert ss('get', 'default') == b'new\nvalue'
+    assert ss('get') == b'second'
+    assert cli('get', '--no-prompt', '--field', 'value', 'secretspec/fixture/default/TOKEN') == 'new\nvalue'
+    print('Secure note creation and separate profiles passed')
+    marker = root / 'prompted'
+    marker.unlink(missing_ok=True)
+    cli('lock')
+    ss('get', fails=True)
+    ss('set', value=b'locked', fails=True)
+    assert not marker.exists()
+    cli('unlock')
+    assert ss('get') == b'second'
+    original = manifest.read_text()
+    manifest.write_text(original.replace(url, 'https://other.invalid'))
+    ss('get', fails=True)
+    ss('set', value=b'wrong', fails=True)
+    manifest.write_text(original)
+    for suffix, options in [('PROTECTED', {'reprompt': 1}), ('MALFORMED', {'fields': []})]:
+        note(name=enc(f'secretspec/fixture/box/{suffix}'.encode()), **options)
+        cli('sync')
+        manifest.write_text(original.replace('TOKEN', suffix))
+        marker.unlink(missing_ok=True)
+        ss('get', fails=True, key=suffix)
+        ss('set', value=b'refused', fails=True, key=suffix)
+        assert not marker.exists()
+    manifest.write_text(original)
+    note()
+    cli('sync')
+    ss('get', fails=True)
+    ss('set', value=b'ambiguous', fails=True)
+    assert updated['revisionDate'] == api('/' + existing['id'])['revisionDate']
+    print('Locked agent, wrong server, reprompt, malformed field and duplicate title refused')
+
+
 def test(url, home, vault):
     env = dict(os.environ, HOME=home, TMPDIR=home, FRBW_PROFILE=uuid.uuid4().hex[:8],
                PATH=str(Path(os.getenv('FRBW_TEST_BIN', 'target/debug')).resolve()) + os.pathsep + os.environ['PATH'])
@@ -281,6 +379,8 @@ def test(url, home, vault):
         cli('config', 'set', 'pinentry', str(pin))
         cli('login')
         cli('sync')
+        if os.getenv('FRBW_TEST_SECRETSPEC'):
+            return provider_test(url, home, vault, cli, env)
         cli('stop-agent')
         cache = next(Path(home).rglob('*:' + EMAIL + '.json'))
         db = json.loads(cache.read_text())

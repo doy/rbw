@@ -43,6 +43,34 @@ On macOS, use `frbw.packages.${system}.default.override { sharedAgent = true; }`
 (or `pkgs.frbw.override { sharedAgent = true; }` with the overlay) to use the
 same per-user agent socket across Nix shells with different `TMPDIR` values.
 
+### SecretSpec 0.21
+
+Register the absolute path of this build's `frbw` executable with SecretSpec.
+Use a regular file `frbw.secretspec.json` under `~/.config/secretspec/providers.d/`
+(Linux, or the equivalent under `$XDG_CONFIG_HOME`) or
+`~/Library/Application Support/SecretSpec/providers.d/` (macOS). For example:
+
+```json
+{"executable":"/absolute/path/to/frbw","environment":["FRBW_PROFILE"]}
+```
+
+```toml
+[providers]
+operator = "frbw://?server=https://vault.example.org&type=securenote"
+```
+
+The server must match the configured `base_url`. Log in, sync and unlock with
+`frbw` first. SecretSpec starts `frbw provider` on private pipes; it never
+invokes pinentry. Reads use the agent's local vault. Sync after changing
+an item on another device. Writes sync before and after and verify readback.
+
+This supports the `bw://` convention for personal secure notes named
+`secretspec/<project>/<profile>/<key>` with one hidden `value` field. It does
+not support arbitrary native references, organization items, reprompts,
+notes-body fallbacks, deletion, or writing sealed blobs. Duplicate names or
+fields are errors. To run the separate Vaultwarden integration with the
+SecretSpec CLI on PATH: `FRBW_TEST_SECRETSPEC=1 python3 tools/vaultwarden-test.py`.
+
 ## Start with Vaultwarden
 
 ```sh
