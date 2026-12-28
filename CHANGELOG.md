@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+## Fixed
+
+* On macOS, looking up the tty no longer scans `/dev` on every agent request.
+  This made `rbw get`, `rbw list`, and `rbw search` take several seconds with
+  a large vault.
+
 ## [1.15.0] - 2025-12-31
 
 ## Added
